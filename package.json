@@ -59,7 +59,6 @@
     "win": {
       "icon": "public/img/nox.ico",
       "target": [
-        "portable",
         "nsis"
       ]
     },

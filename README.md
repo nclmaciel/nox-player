@@ -101,7 +101,7 @@ PORT=4301 HOST=0.0.0.0 npm run desktop
 
 ```bash
 npm run desktop:dir    # só gera a pasta dist-electron/win-unpacked (teste)
-npm run desktop:dist   # gera instalador (NSIS) + portable em dist-electron/
+npm run desktop:dist   # gera o instalador (NSIS) em dist-electron/
 ```
 
 Sem certificado de código, o Windows mostra o aviso do SmartScreen — para os

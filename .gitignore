@@ -9,5 +9,5 @@ npm-debug.log*
 .DS_Store
 Thumbs.db
 
-# Saida do electron-builder (instalador/portable do app de mesa).
+# Saida do electron-builder (instalador do app de mesa).
 dist-electron/
