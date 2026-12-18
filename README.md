@@ -102,7 +102,14 @@ PORT=4301 HOST=0.0.0.0 npm run desktop
 ```bash
 npm run desktop:dir    # só gera a pasta dist-electron/win-unpacked (teste)
 npm run desktop:dist   # gera o instalador (NSIS) em dist-electron/
+npm run release        # bump -> testes -> tag -> build -> publica a release no GitHub
 ```
+
+Para publicar uma versão nova: atualize `version` no `package.json`, commite e
+rode `npm run release`. O script confere a árvore limpa, roda os testes, cria e
+envia a tag `vX.Y.Z` e o electron-builder builda e publica a release (instalador
+NSIS + `latest.yml`, que o auto-update precisa). O token do GitHub vem do Git
+Credential Manager — o mesmo do `git push` — e não é salvo em lugar nenhum.
 
 Sem certificado de código, o Windows mostra o aviso do SmartScreen — para os
 primeiros testadores, "executar assim mesmo".
