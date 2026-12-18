@@ -4222,15 +4222,41 @@ async function recarregarPlaylist(url, botao) {
 }
 
 /**
+ * Limpa tudo que o app guardou de uma playlist: o cache do servidor
+ * (indice em memoria + disco, playlist e EPG) e os dados do navegador
+ * (favoritos, progresso, historicos, categorias ocultas e a marcacao de
+ * recarga diaria). E' por URL: as outras playlists continuam com as delas.
+ *
+ * Usado ao remover uma playlist e ao adicionar uma nova: nos dois casos a
+ * proxima carga precisa vir fresca do provedor, nao do cache de uma visita
+ * anterior.
+ *
+ * @param {string} url URL da playlist M3U
+ * @param {string} [epgUrl] URL do XMLTV (derivada da playlist quando omitida)
+ */
+async function limparCacheDaPlaylist(url, epgUrl) {
+  const epg = epgUrl || derivarEpgUrl(url);
+  await api.clearCache({ url, epgUrl: epg }).catch(() => {});
+  limparCacheLocalPlaylist(url);
+  if (epg && readStored(STORE.epg, '') === epg) {
+    removeStored(STORE.epg);
+    state.epgLoaded = false;
+  }
+}
+
+/**
  * Salva uma playlist na lista do navegador.
  *
  * A lista nao tem limite: o usuario pode guardar quantas playlists quiser.
+ * Uma playlist recem-adicionada tem o cache limpo: a primeira carga baixa
+ * tudo do provedor (e nao do cache de uma visita anterior) e os dados
+ * locais comecam zerados.
  *
  * @param {string} nome nome de exibicao (opcional)
  * @param {string} url URL da playlist M3U
- * @returns {boolean} true quando a playlist foi salva
+ * @returns {Promise<boolean>} true quando a playlist foi salva
  */
-function salvarPlaylist(nome, url) {
+async function salvarPlaylist(nome, url) {
   const limpa = String(url || '').trim();
   if (!limpa) {
     toast('Informe a URL da playlist M3U.', 'error');
@@ -4261,6 +4287,9 @@ function salvarPlaylist(nome, url) {
   };
   lista.push(entrada);
   writePlaylists(lista);
+  // Playlist nova: o cache e' limpo para a primeira carga vir fresca do
+  // provedor (servidor e navegador).
+  await limparCacheDaPlaylist(entrada.url, entrada.epgUrl);
   renderPlaylists();
   return true;
 }
@@ -4284,14 +4313,9 @@ async function removerPlaylist(id) {
   const emUso = readStored(STORE.playlist, '') === alvo.url;
   const epgAlvo = alvo.epgUrl || derivarEpgUrl(alvo.url);
   // A limpeza e' por URL: as outras playlists continuam com o cache delas.
-  await api.clearCache({ url: alvo.url, epgUrl: epgAlvo }).catch(() => {});
-  // E' por escopo no navegador tambem: favoritos/progresso/historico da
-  // playlist excluida nao podem voltar quando ela for readicionada.
-  limparCacheLocalPlaylist(alvo.url);
-  if (epgAlvo && readStored(STORE.epg, '') === epgAlvo) {
-    removeStored(STORE.epg);
-    state.epgLoaded = false;
-  }
+  // Cobre o servidor (disco/memoria, playlist e EPG) e o navegador
+  // (favoritos, progresso, historicos e a marcacao de recarga diaria).
+  await limparCacheDaPlaylist(alvo.url, epgAlvo);
   // A playlist em uso sumiu: o app volta para a primeira que sobrou (se
   // houver alguma — o player nao tem playlist padrao).
   if (emUso) {
@@ -4346,7 +4370,7 @@ els.playlistsForm.addEventListener('submit', async (event) => {
   event.preventDefault();
   const url = els.playlistsUrl.value.trim();
   // salvarPlaylist valida a URL e nao duplica uma playlist ja salva.
-  if (!salvarPlaylist(els.playlistsName.value, url)) return;
+  if (!await salvarPlaylist(els.playlistsName.value, url)) return;
   fecharFormularioPlaylist();
   // Adicionar e' adicionar e usar: carrega a playlist recem-salva.
   await usarPlaylist(url);
