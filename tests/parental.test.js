@@ -16,6 +16,9 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { portaLivre } from './ajudante.js';
+import { NOX_TEST_TOKEN, installAuthFetch } from './noxtoken.js';
+
+installAuthFetch();
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const SERVER = path.resolve(__dirname, '..', 'server.js');
@@ -68,6 +71,9 @@ function startServer() {
       ...process.env,
       PORT: String(PORT),
       NOX_CONFIG: configFile,
+      NOX_TOKEN: NOX_TEST_TOKEN,
+      // ALLOW_PRIVATE_TARGETS: o "provedor" ficticio dos testes fica em loopback.
+      ALLOW_PRIVATE_TARGETS: '1',
       // O cache em disco do servidor (a pasta `.cache/`) fica fora do teste.
       NOX_CACHE_DIR: CACHE_DIR,
     },

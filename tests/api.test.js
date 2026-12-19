@@ -13,6 +13,9 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { portaLivre } from './ajudante.js';
+import { NOX_TEST_TOKEN, installAuthFetch } from './noxtoken.js';
+
+installAuthFetch();
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const SERVER = path.resolve(__dirname, '..', 'server.js');
@@ -47,7 +50,8 @@ const { savePlaylistCache, readPlaylistCache, removeCache } = await import('../l
 
 function startServer(port) {
   return spawn(process.execPath, [SERVER], {
-    env: { ...process.env, PORT: String(port), NOX_CACHE_DIR: CACHE_DIR },
+    // ALLOW_PRIVATE_TARGETS: os testes sobem um "provedor" falso em loopback.
+    env: { ...process.env, PORT: String(port), NOX_CACHE_DIR: CACHE_DIR, NOX_TOKEN: NOX_TEST_TOKEN, ALLOW_PRIVATE_TARGETS: '1' },
     stdio: ['ignore', 'pipe', 'pipe'],
   });
 }

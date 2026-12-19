@@ -7,7 +7,22 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
 
-import { openUpstream, fetchUpstream, fetchJson, readText, isBlockedAddress } from '../lib/upstream.js';
+import { openUpstream, fetchUpstream, fetchJson, readText, isBlockedAddress, isLocalDemoTarget } from '../lib/upstream.js';
+
+// Os servidores de brinquedo destes testes ficam em loopback: libera a rede
+// privada aqui e desliga so nas assercoes que exercitam a politica padrao.
+process.env.ALLOW_PRIVATE_TARGETS = '1';
+
+/** Roda fn com ALLOW_PRIVATE_TARGETS inexistente (politica padrao). */
+function semPermissaoPrivada(fn) {
+  const antes = process.env.ALLOW_PRIVATE_TARGETS;
+  delete process.env.ALLOW_PRIVATE_TARGETS;
+  try {
+    return fn();
+  } finally {
+    process.env.ALLOW_PRIVATE_TARGETS = antes;
+  }
+}
 
 /** Sobe um servidor HTTP local que devolve um texto fixo. */
 function startLocalServer({ body = 'ok', status = 200 } = {}) {
@@ -140,15 +155,47 @@ test('fetchUpstream segue redirects', async () => {
   }
 });
 
-test('isBlockedAddress barra link-local e metadados, mas nao loopback', () => {
-  assert.equal(isBlockedAddress('169.254.169.254'), true);
-  assert.equal(isBlockedAddress('::ffff:169.254.169.254'), true);
-  assert.equal(isBlockedAddress('fe80::1'), true);
-  assert.equal(isBlockedAddress('100.100.100.200'), true);
-  // Loopback: a playlist de demonstracao e servida pelo proprio servidor.
-  assert.equal(isBlockedAddress('127.0.0.1'), false);
-  assert.equal(isBlockedAddress('::1'), false);
-  assert.equal(isBlockedAddress('192.168.1.10'), false);
+test('isBlockedAddress barra enderecos nao publicos por padrao', () => {
+  semPermissaoPrivada(() => {
+    // Metadados de nuvem e link-local.
+    assert.equal(isBlockedAddress('169.254.169.254'), true);
+    assert.equal(isBlockedAddress('::ffff:169.254.169.254'), true);
+    assert.equal(isBlockedAddress('fe80::1'), true);
+    assert.equal(isBlockedAddress('100.100.100.200'), true);
+    assert.equal(isBlockedAddress('fd00:ec2::254'), true);
+    // Loopback e redes privadas nao sao alcancaveis por padrao: abrir o
+    // proxy para prefixos privados exporia a rede local do usuario para
+    // qualquer pagina aberta no navegador.
+    assert.equal(isBlockedAddress('127.0.0.1'), true);
+    assert.equal(isBlockedAddress('::1'), true);
+    assert.equal(isBlockedAddress('10.0.0.5'), true);
+    assert.equal(isBlockedAddress('172.16.0.9'), true);
+    assert.equal(isBlockedAddress('172.31.255.1'), true);
+    assert.equal(isBlockedAddress('192.168.1.10'), true);
+    assert.equal(isBlockedAddress('100.64.0.1'), true);
+    assert.equal(isBlockedAddress('192.0.2.1'), true);
+    assert.equal(isBlockedAddress('0.0.0.0'), true);
+    // Endereco publico passa.
+    assert.equal(isBlockedAddress('8.8.8.8'), false);
+    assert.equal(isBlockedAddress('2606:4700::1111'), false);
+  });
+});
+
+test('isLocalDemoTarget so libera /demo/ do proprio servidor', () => {
+  const porta = Number(process.env.PORT || 4300);
+  assert.equal(isLocalDemoTarget(`http://127.0.0.1:${porta}/demo/demo.m3u`), true);
+  assert.equal(isLocalDemoTarget(`http://127.0.0.1:${porta}/demo/epg.xml`), true);
+  // Fora de /demo/nao e' o proprio servidor: continua bloqueado.
+  assert.equal(isLocalDemoTarget(`http://127.0.0.1:${porta}/api/health`), false);
+  assert.equal(isLocalDemoTarget(`http://127.0.0.1:${porta}/`), false);
+  // Outra porta: tambem bloqueado.
+  assert.equal(isLocalDemoTarget('http://127.0.0.1:9/demo/demo.m3u'), false);
+  // Host publico: nunca conta como local.
+  assert.equal(isLocalDemoTarget('http://example.com/demo/demo.m3u'), false);
+});
+
+test('fetchUpstream recusa protocolo fora de http/https', async () => {
+  await assert.rejects(() => fetchUpstream('file:///etc/passwd'), /http/i);
 });
 
 test('fetchJson devolve o objeto parseado', async () => {

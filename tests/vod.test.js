@@ -29,6 +29,9 @@ import {
   normalizeMovie,
   normalizeSeries,
 } from '../lib/vod.js';
+import { NOX_TEST_TOKEN, installAuthFetch } from './noxtoken.js';
+
+installAuthFetch();
 
 /* ---------------- streamCreds ---------------- */
 
@@ -377,7 +380,7 @@ const CACHE_DIR = mkdtempSync(path.join(tmpdir(), 'nox-cache-'));
 
 test('GET /api/vod/info sem playlist carregada -> HTTP 409', async () => {
   const server = spawn(process.execPath, [SERVER], {
-    env: { ...process.env, PORT: String(PORT), NOX_CACHE_DIR: CACHE_DIR },
+    env: { ...process.env, PORT: String(PORT), NOX_CACHE_DIR: CACHE_DIR, NOX_TOKEN: NOX_TEST_TOKEN },
     stdio: ['ignore', 'pipe', 'pipe'],
   });
   try {
@@ -403,7 +406,7 @@ test('GET /api/vod/info sem playlist carregada -> HTTP 409', async () => {
 
 test('GET /api/vod/info sem id -> HTTP 400', async () => {
   const server = spawn(process.execPath, [SERVER], {
-    env: { ...process.env, PORT: String(PORT), NOX_CACHE_DIR: CACHE_DIR },
+    env: { ...process.env, PORT: String(PORT), NOX_CACHE_DIR: CACHE_DIR, NOX_TOKEN: NOX_TEST_TOKEN },
     stdio: ['ignore', 'pipe', 'pipe'],
   });
   try {

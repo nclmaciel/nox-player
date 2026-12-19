@@ -540,6 +540,11 @@ mainWindow = new BrowserWindow({
     webPreferences: {
       contextIsolation: true,
       nodeIntegration: false,
+      // Explícito: nada de conteudo remoto nao seguro; o renderer roda na
+      // sandbox padrao do Electron.
+      webSecurity: true,
+      allowRunningInsecureContent: false,
+      sandbox: true,
       // Player de video nao pode pausar quando a janela perde o foco.
       backgroundThrottling: false,
     },
@@ -568,9 +573,27 @@ mainWindow = new BrowserWindow({
     ).catch(() => {});
   });
 
-  // Link externo abre no navegador de verdade, nao dentro do app.
+  // A janela so navega para a propria origem do app (o servidor local).
+  // Qualquer outra navegacao (link numa pagina de erro, redirecionamento
+  // inesperado do provedor via EPG, etc.) e cancelada.
+  const origemDoApp = new URL(BASE).origin;
+  mainWindow.webContents.on('will-navigate', (event, url) => {
+    try {
+      if (new URL(url).origin !== origemDoApp) event.preventDefault();
+    } catch {
+      event.preventDefault();
+    }
+  });
+
+  // Link externo abre no navegador de verdade, nao dentro do app -- mas
+  // somente http/https: file:, smb:, javascript: etc. ficam de fora.
   mainWindow.webContents.setWindowOpenHandler(({ url }) => {
-    shell.openExternal(url);
+    try {
+      const destino = new URL(url);
+      if (destino.protocol === 'http:' || destino.protocol === 'https:') {
+        shell.openExternal(destino.toString());
+      }
+    } catch { /* URL invalida: ignora */ }
     return { action: 'deny' };
   });
 

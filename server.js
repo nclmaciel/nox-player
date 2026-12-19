@@ -35,6 +35,7 @@ import http from 'node:http';
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
+import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 
 import { parseM3U, channelsOfGroup, indexPool, searchPage, seriesSearchPage, slicePool, CONTENT_TYPES } from './lib/playlist.js';
@@ -93,14 +94,39 @@ function loadLocalConfig() {
       parentalPin: typeof parsed.parentalPin === 'string' && /^\d{4}$/.test(parsed.parentalPin.trim())
         ? parsed.parentalPin.trim()
         : '0000',
+      // Token de sessao da API local: gerado na primeira execucao e guardado
+      // aqui. So o navegador que carregou o app recebe o cookie com ele.
+      apiToken: typeof parsed.apiToken === 'string' && /^[a-f0-9]{48,64}$/i.test(parsed.apiToken.trim())
+        ? parsed.apiToken.trim()
+        : '',
     };
   } catch {
     // Sem config.json (ou com JSON invalido): o app segue com o PIN padrao.
-    return { parentalPin: '0000' };
+    return { parentalPin: '0000', apiToken: '' };
   }
 }
 
 const CONFIG = loadLocalConfig();
+
+/**
+ * Token que autoriza chamadas a /api/*.
+ *
+ * O servidor so escuta em 127.0.0.1, mas isso nao basta: qualquer site
+ * aberto no navegador poderia chamar a API do app (roubar a URL da playlist
+ * com usuario/senha, disparar downloads, forcar o PIN). O token vai num
+ * cookie SameSite=Strict (sem acesso via JS) e no header X-Nox-Token; sem
+ * ele, nenhuma rota /api responde.
+ *
+ * NOX_TOKEN no ambiente sobrescreve o token salvo (usado pelos testes).
+ */
+const API_TOKEN = (() => {
+  const fromEnv = String(process.env.NOX_TOKEN || '').trim();
+  if (fromEnv.length >= 8) return fromEnv;
+  if (CONFIG.apiToken) return CONFIG.apiToken;
+  const generated = crypto.randomBytes(24).toString('hex');
+  try { saveLocalConfig({ apiToken: generated }); } catch { /* usa em memoria */ }
+  return generated;
+})();
 
 // O PIN pode ser trocado em tempo de execucao (Configuracoes -> Controle dos
 // pais): o valor novo e' gravado no config.json.
@@ -137,7 +163,36 @@ function saveLocalConfig(patch) {
 function pinValido(pin) {
   const informado = String(pin || '').trim();
   if (!informado) return false;
-  return informado === parentalPin;
+  const a = Buffer.from(informado);
+  const b = Buffer.from(String(parentalPin));
+  if (a.length !== b.length) return false;
+  return crypto.timingSafeEqual(a, b);
+}
+
+/**
+ * Freio de forca bruta no PIN: 5 erros por minuto de tranca. O PIN tem 4
+ * digitos; sem limite, um site qualquer (ou um script local) testaria as
+ * 10 mil combinacoes em segundos.
+ */
+const PIN_MAX_FALHAS = 5;
+const PIN_JANELA_MS = 60 * 1000;
+const pinFalhas = { count: 0, bloqueadoAte: 0 };
+
+function pinBloqueado() {
+  return Date.now() < pinFalhas.bloqueadoAte;
+}
+
+function registrarFalhaPin() {
+  pinFalhas.count += 1;
+  if (pinFalhas.count >= PIN_MAX_FALHAS) {
+    pinFalhas.count = 0;
+    pinFalhas.bloqueadoAte = Date.now() + PIN_JANELA_MS;
+  }
+}
+
+function limparFalhasPin() {
+  pinFalhas.count = 0;
+  pinFalhas.bloqueadoAte = 0;
 }
 
 /**
@@ -172,11 +227,67 @@ const MIME = {
   '.txt': 'text/plain; charset=utf-8',
 };
 
-const corsHeaders = {
-  'Access-Control-Allow-Origin': '*',
-  'Access-Control-Allow-Methods': 'GET, POST, HEAD, OPTIONS',
-  'Access-Control-Allow-Headers': 'Content-Type, Range, X-Parental-Pin',
-};
+/**
+ * Sem CORS aberto: o app fala com a API somente pela mesma origem. Paginas
+ * de terceiros nao conseguem ler respostas do servidor local nem disparar
+ * acoes (o navegador bloqueia ate o preflight). Mas isso sozinho nao basta —
+ * a guarda X-Nox-Token/Sec-Fetch-Site esta em `requisicaoAutorizada`.
+ */
+
+/** Cookie de sessao enviado para as paginas do proprio app. */
+const SESSION_COOKIE = 'nox_session';
+
+/** Compara strings em tempo constante (tamanhos iguais). */
+function tokenIgual(a, b) {
+  const ba = Buffer.from(String(a));
+  const bb = Buffer.from(String(b));
+  return ba.length === bb.length && crypto.timingSafeEqual(ba, bb);
+}
+
+/** Extrai um cookie do header Cookie. */
+function cookieValue(req, nome) {
+  const raw = req.headers.cookie;
+  if (!raw) return '';
+  for (const trecho of String(raw).split(';')) {
+    const i = trecho.indexOf('=');
+    if (i > 0 && trecho.slice(0, i).trim() === nome) {
+      return decodeURIComponent(trecho.slice(i + 1).trim());
+    }
+  }
+  return '';
+}
+
+/** A requisicao traz o token de sessao? (cookie ou header X-Nox-Token) */
+function requisicaoAutorizada(req) {
+  const cookieToken = cookieValue(req, SESSION_COOKIE);
+  if (cookieToken && tokenIgual(cookieToken, API_TOKEN)) return true;
+  const headerToken = req.headers['x-nox-token'];
+  if (headerToken && tokenIgual(String(headerToken), API_TOKEN)) return true;
+  return false;
+}
+
+/**
+ * Rejeita chamadas cross-site sinalizadas pelo navegador
+ * (Sec-Fetch-Site: cross-site). Ausencia do header e tratada como local
+ * (curl, WebViews antigos) e cai na exigencia do token acima.
+ */
+function secFetchOk(req) {
+  const site = String(req.headers['sec-fetch-site'] || '').toLowerCase();
+  return !site || site === 'same-origin' || site === 'same-site' || site === 'none';
+}
+
+/** Guarda unica para /api/*: token + Sec-Fetch-Site. */
+function rotaApiPermitida(req, res) {
+  if (!secFetchOk(req)) {
+    sendJson(res, 403, { ok: false, error: 'Origem nao permitida.' });
+    return false;
+  }
+  if (!requisicaoAutorizada(req)) {
+    sendJson(res, 401, { ok: false, error: 'Sessao invalida. Recarregue o app.' });
+    return false;
+  }
+  return true;
+}
 
 /* ------------------------------------------------------------------ */
 /* estado + cache                                                      */
@@ -233,14 +344,15 @@ function toInt(raw, fallback, min, max) {
 }
 
 /**
- * Resposta HTTP com CORS aberto (o navegador precisa ler do servidor local).
+ * Resposta HTTP. Sem CORS: a API so atende a propria pagina do app
+ * (Same Origin) e ferramentas locais com o token de sessao.
  */
 function send(res, status, body, headers = {}) {
   const payload = typeof body === 'string' || Buffer.isBuffer(body) ? body : String(body);
   res.writeHead(status, {
     'Cache-Control': 'no-store',
     'Content-Length': Buffer.byteLength(payload),
-    ...corsHeaders,
+    'X-Content-Type-Options': 'nosniff',
     ...headers,
   });
   res.end(payload);
@@ -1450,11 +1562,17 @@ function handleParentalStatusApi(res) {
  * memoria e o envia no header das proximas chamadas).
  */
 async function handleParentalCheckApi(req, res) {
+  if (pinBloqueado()) {
+    res.setHeader('Retry-After', '60');
+    return sendJson(res, 429, { ok: false, error: 'Muitas tentativas. Tente de novo em 1 minuto.' });
+  }
   const body = await readJsonBody(req);
   if (!body) return sendJson(res, 400, { ok: false, error: 'Corpo JSON invalido.' });
   if (!pinValido(body.pin)) {
+    registrarFalhaPin();
     return sendJson(res, 403, { ok: false, error: 'PIN incorreto.' });
   }
+  limparFalhasPin();
   return sendJson(res, 200, { ok: true });
 }
 
@@ -1465,9 +1583,14 @@ async function handleParentalCheckApi(req, res) {
  * novo no config.json, valendo para todos os navegadores da maquina.
  */
 async function handleParentalPinApi(req, res) {
+  if (pinBloqueado()) {
+    res.setHeader('Retry-After', '60');
+    return sendJson(res, 429, { ok: false, error: 'Muitas tentativas. Tente de novo em 1 minuto.' });
+  }
   const body = await readJsonBody(req);
   if (!body) return sendJson(res, 400, { ok: false, error: 'Corpo JSON invalido.' });
   if (!pinValido(body.atual)) {
+    registrarFalhaPin();
     return sendJson(res, 403, { ok: false, error: 'PIN atual incorreto.' });
   }
   const novo = String(body.novo || '').trim();
@@ -1475,6 +1598,7 @@ async function handleParentalPinApi(req, res) {
     return sendJson(res, 400, { ok: false, error: 'O novo PIN deve ter 4 digitos.' });
   }
   parentalPin = novo;
+  limparFalhasPin();
   try {
     saveLocalConfig({ parentalPin: novo });
   } catch (err) {
@@ -1484,10 +1608,28 @@ async function handleParentalPinApi(req, res) {
   return sendJson(res, 200, { ok: true, padrao: novo === '0000' });
 }
 
+/** Teto de corpo JSON: o maior payload legitimo sao algumas centenas de ids. */
+const MAX_JSON_BODY = 64 * 1024;
+
 /** Le o corpo JSON de um POST (devolve null quando o corpo e' invalido). */
 async function readJsonBody(req) {
+  // Content-Length declarado alem do teto: nem chega a ler.
+  const declared = Number(req.headers['content-length'] || 0);
+  if (declared > MAX_JSON_BODY) return null;
   const chunks = [];
-  for await (const chunk of req) chunks.push(chunk);
+  let total = 0;
+  try {
+    for await (const chunk of req) {
+      total += chunk.length;
+      if (total > MAX_JSON_BODY) {
+        req.destroy();
+        return null;
+      }
+      chunks.push(chunk);
+    }
+  } catch {
+    return null;
+  }
   try {
     const parsed = JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}');
     return parsed && typeof parsed === 'object' ? parsed : null;
@@ -1761,7 +1903,18 @@ async function serveStatic(req, res, rel) {
     // decodificado — nao passa pelo decode de novo.
     if (stat.isDirectory()) return serveStatic(req, res, path.posix.join(rel, 'index.html'));
     const type = MIME[path.extname(filePath).toLowerCase()] || 'application/octet-stream';
-    res.writeHead(200, { 'Content-Type': type, 'Content-Length': stat.size, 'Cache-Control': 'no-cache' });
+    const headers = {
+      'Content-Type': type,
+      'Content-Length': stat.size,
+      'Cache-Control': 'no-cache',
+      'X-Content-Type-Options': 'nosniff',
+    };
+    // A pagina inicial recebe o cookie de sessao da API: a partir dai todo
+    // fetch/media igual-de-origem leva a credencial automaticamente.
+    if (path.basename(filePath) === 'index.html') {
+      headers['Set-Cookie'] = `${SESSION_COOKIE}=${API_TOKEN}; Path=/; SameSite=Strict; HttpOnly`;
+    }
+    res.writeHead(200, headers);
     if (req.method === 'HEAD') return res.end();
     fs.createReadStream(filePath).pipe(res);
   } catch {
@@ -1789,8 +1942,18 @@ const server = http.createServer(async (req, res) => {
   const { pathname, searchParams } = url;
 
   if (req.method === 'OPTIONS') {
-    res.writeHead(204, corsHeaders);
+    // Sem CORS: preflight cross-origin nao tem o que fazer aqui.
+    res.writeHead(204, { 'Allow': 'GET, POST, HEAD, OPTIONS' });
     return res.end();
+  }
+
+  const ehApi = pathname.startsWith('/api/');
+  if (ehApi && !rotaApiPermitida(req, res)) return;
+  if (ehApi && req.method !== 'GET' && req.method !== 'HEAD') {
+    const ct = String(req.headers['content-type'] || '').toLowerCase();
+    if (!ct.startsWith('application/json')) {
+      return sendJson(res, 415, { ok: false, error: 'Use Content-Type: application/json.' });
+    }
   }
 
   try {
@@ -1802,15 +1965,13 @@ const server = http.createServer(async (req, res) => {
       return sendJson(res, 200, {
         ok: true,
         uptime: Math.round(process.uptime()),
-        host: HOST,
         port: PORT,
         playlistLoaded: Boolean(currentPlaylist),
         playlistChannels: currentPlaylist ? currentPlaylist.total : 0,
         playlistTypes: currentPlaylist ? currentPlaylist.typeCounts : null,
         epgLoaded: Boolean(currentEpg),
-        // Controle dos pais: se o PIN ainda e' o padrao (0000).
-        parentalPadrao: parentalPin === '0000',
-        diskCache: disco,
+        // O caminho do cache nao e informado: e detalhe local sem uso pro cliente.
+        diskCache: { playlists: disco.playlists, epgs: disco.epgs },
       });
     }
 
