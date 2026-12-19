@@ -297,9 +297,41 @@ function rotaApiPermitida(req, res) {
 // abertura busca a lista atual do provedor. O que sobra de cache aqui e' o
 // progresso do carregamento e a promessa em curso (para dois pedidos do mesmo
 // arquivo nao baixarem 90 MB ao mesmo tempo).
-const loadingState = new Map(); // url -> { state, bytes, total, message, error }
+const loadingState = new Map(); // url -> { state, bytes, total, message, error, at }
 const pendingPlaylist = new Map(); // url -> Promise (evita baixar 76 MB duas vezes)
 const pendingEpg = new Map();
+const downloadsAtivos = new Map(); // url -> AbortController (cancelar download em curso)
+
+const LOADING_TTL_MS = 60 * 60 * 1000;
+const LOADING_MAX = 200;
+
+/** Atualiza `loadingState`, expurgando entradas antigas para nao vazar memoria. */
+function touchLoading(key, value) {
+  const agora = Date.now();
+  if (loadingState.size >= LOADING_MAX) {
+    for (const [k, v] of loadingState) {
+      if (agora - (v.at || 0) > LOADING_TTL_MS || loadingState.size >= LOADING_MAX) {
+        loadingState.delete(k);
+      } else {
+        break;
+      }
+    }
+  }
+  loadingState.set(key, { ...value, at: agora });
+}
+
+/** Aborta um download em andamento (usado pelo cache/clear). */
+function cancelarDownload(key) {
+  const controller = downloadsAtivos.get(key);
+  if (controller) {
+    downloadsAtivos.delete(key);
+    controller.abort();
+  }
+}
+
+function isAbortError(err) {
+  return Boolean(err) && (err.name === 'AbortError' || /cancelado/i.test(err.message || ''));
+}
 let currentPlaylist = null; // indice em memoria da playlist carregada
 let currentEpg = null;
 let currentEpgUrl = ''; // chave (URL normalizada) do EPG em currentEpg
@@ -363,8 +395,8 @@ function sendJson(res, status, value) {
 }
 
 /** Baixa um recurso texto com progresso (a playlist tem dezenas de MB). */
-async function fetchTextWithProgress(url, state) {
-  const { req, res } = await fetchUpstream(url, {}, 'GET', 180_000);
+async function fetchTextWithProgress(url, state, signal = undefined) {
+  const { req, res } = await fetchUpstream(url, {}, 'GET', 180_000, { signal });
   if (res.statusCode >= 400) {
     req.destroy();
     const err = new Error(`O provedor respondeu HTTP ${res.statusCode}`);
@@ -428,13 +460,19 @@ function isTransientError(err) {
  * @param {number} [tentativas] quantas vezes tentar
  * @param {((texto: string) => string|null)} [validar] devolve a mensagem do
  *   problema (ou null quando o conteudo esta bom)
+ * @param {AbortSignal} [signal] cancela tudo (cache limpo / troca de playlist)
  * @returns {Promise<string>} o texto baixado
  */
-async function fetchTextWithRetry(target, state, tentativas = 3, validar = null) {
+async function fetchTextWithRetry(target, state, tentativas = 3, validar = null, signal = undefined) {
   let ultimoErro = null;
   for (let i = 0; i < tentativas; i += 1) {
+    if (signal && signal.aborted) {
+      const err = new Error('Download cancelado.');
+      err.name = 'AbortError';
+      throw err;
+    }
     try {
-      const text = await fetchTextWithProgress(target, state);
+      const text = await fetchTextWithProgress(target, state, signal);
       if (validar) {
         const problema = validar(text);
         if (problema) {
@@ -447,6 +485,7 @@ async function fetchTextWithRetry(target, state, tentativas = 3, validar = null)
       return text;
     } catch (err) {
       ultimoErro = err;
+      if (signal && signal.aborted) break; // cancelado: nao insiste
       if (i === tentativas - 1 || !isTransientError(err)) break;
       const espera = 1000 * (i + 1);
       if (state) {
@@ -596,15 +635,19 @@ async function loadPlaylist(rawUrl, refresh = false) {
   // So o download em andamento e' compartilhado, para nao abrir duas conexoes
   // iguais quando o usuario clica duas vezes seguidas.
 
-  // Um download em andamento ja serve: clicar "Carregar" duas vezes seguidas
-  // baixaria os 76 MB da playlist duas vezes (e o provedor pode recusar a
-  // segunda conexao).
+  // Um download em andamento ja serve tanto para a carga inicial quanto
+  // para "Recarregar": baixar de novo o que esta vindo gastaria 76 MB a toa
+  // (e o provedor pode recusar a conexao). Quem pediu refresh recebe o
+  // download que ja era o mais fresco possivel.
   const pending = pendingPlaylist.get(key);
-  if (pending && !refresh) return pending;
+  if (pending) return pending;
+
+  const controller = new AbortController();
+  downloadsAtivos.set(key, controller);
 
   const promise = (async () => {
     const state = { state: 'downloading', bytes: 0, total: 0, message: 'Baixando playlist...' };
-    loadingState.set(key, state);
+    touchLoading(key, state);
     const started = Date.now();
 
     // --- cache do dia ---------------------------------------------------
@@ -622,11 +665,16 @@ async function loadPlaylist(rawUrl, refresh = false) {
           });
           // As categorias oficiais do provedor foram gravadas junto: sem elas a
           // lista de categorias voltaria a ser a dos grupos da M3U.
+          if (controller.signal.aborted) {
+            const err = new Error('Download cancelado.');
+            err.name = 'AbortError';
+            throw err;
+          }
           const data = organizeCategories(parsed, salvo.meta.categories || null);
           data.adult = analyzeAdultContent(data);
           currentPlaylist = data;
           rememberUrl(key).catch(() => { /* lista de URLs e' um extra */ });
-          loadingState.set(key, {
+          touchLoading(key, {
             state: 'ready',
             bytes: salvo.meta.bytes || data.bytes,
             total: salvo.meta.bytes || data.bytes,
@@ -644,6 +692,8 @@ async function loadPlaylist(rawUrl, refresh = false) {
             },
           };
         } catch (err) {
+          // Cancelado: nao vale a pena cair para o download de rede.
+          if (controller.signal.aborted) throw err;
           // Cache corrompido/ilegivel: segue para o download normal.
           console.warn('[playlist] cache do dia nao pode ser restaurado:', describeError(err));
         }
@@ -651,7 +701,12 @@ async function loadPlaylist(rawUrl, refresh = false) {
     }
 
     try {
-      const text = await fetchTextWithRetry(target, state, 3, problemaDaPlaylist);
+      const text = await fetchTextWithRetry(target, state, 3, problemaDaPlaylist, controller.signal);
+      if (controller.signal.aborted) {
+        const err = new Error('Download cancelado.');
+        err.name = 'AbortError';
+        throw err;
+      }
       state.state = 'parsing';
       state.message = `Indexando ${(text.length / 1024 / 1024).toFixed(1)} MB...`;
       const parseStarted = Date.now();
@@ -667,6 +722,11 @@ async function loadPlaylist(rawUrl, refresh = false) {
       const organizeStarted = Date.now();
       const { data, apiCategories } = await organizeWithProvider(parsed);
       const organizeMs = Date.now() - organizeStarted;
+      if (controller.signal.aborted) {
+        const err = new Error('Download cancelado.');
+        err.name = 'AbortError';
+        throw err;
+      }
       // Marca o conteudo adulto (categorias e titulos) uma unica vez, quando a
       // playlist e' indexada: o filtro do navegador e' so' uma consulta por
       // pedido, sem varrer a playlist toda vez.
@@ -693,13 +753,19 @@ async function loadPlaylist(rawUrl, refresh = false) {
       currentPlaylist = data;
       // A URL fica na lista de "ja usadas" (so o endereco, nunca a M3U).
       rememberUrl(key).catch(() => { /* lista de URLs e' um extra: nao e' critico */ });
-      loadingState.set(key, { state: 'ready', bytes: data.bytes, total: data.bytes, message: 'Pronto.' });
+      touchLoading(key, { state: 'ready', bytes: data.bytes, total: data.bytes, message: 'Pronto.' });
       return { data, stats };
     } catch (err) {
+      // Cancelado (cache limpo / troca de playlist): apaga o registro em vez
+      // de marcar erro — o usuario pediu o cancelamento.
+      if (controller.signal.aborted || isAbortError(err)) {
+        loadingState.delete(key);
+        throw err;
+      }
       const message = describeError(err);
       // Sem cache: se o provedor falhar, a falha e' reportada. Nao existe
       // indice antigo para servir no lugar do conteudo novo.
-      loadingState.set(key, { state: 'error', bytes: 0, total: 0, message, error: message });
+      touchLoading(key, { state: 'error', bytes: 0, total: 0, message, error: message });
       throw err;
     }
   })();
@@ -709,6 +775,7 @@ async function loadPlaylist(rawUrl, refresh = false) {
     return await promise;
   } finally {
     if (pendingPlaylist.get(key) === promise) pendingPlaylist.delete(key);
+    if (downloadsAtivos.get(key) === controller) downloadsAtivos.delete(key);
   }
 }
 
@@ -832,11 +899,14 @@ async function loadEpg(rawUrl, refresh = false) {
   // Cache do dia (ver loadPlaylist): o XMLTV so' e' buscado na primeira entrada do dia.
 
   const pending = pendingEpg.get(key);
-  if (pending && !refresh) return pending;
+  if (pending) return pending;
+
+  const controller = new AbortController();
+  downloadsAtivos.set(`epg:${key}`, controller);
 
   const promise = (async () => {
     const state = { state: 'downloading', bytes: 0, total: 0, message: 'Baixando EPG...' };
-    loadingState.set(`epg:${key}`, state);
+    touchLoading(`epg:${key}`, state);
     const started = Date.now();
 
     // --- cache do dia ---------------------------------------------------
@@ -850,6 +920,11 @@ async function loadEpg(rawUrl, refresh = false) {
           state.state = 'parsing';
           state.message = 'Restaurando a programacao de hoje...';
           const data = await parseEpg(salvo.xml);
+          if (controller.signal.aborted) {
+            const err = new Error('Download cancelado.');
+            err.name = 'AbortError';
+            throw err;
+          }
           const stats = {
             channels: data.channelCount,
             programmes: data.programmeCount,
@@ -859,16 +934,22 @@ async function loadEpg(rawUrl, refresh = false) {
           };
           currentEpg = data;
           currentEpgUrl = key;
-          loadingState.set(`epg:${key}`, { state: 'ready', bytes: data.bytes, total: data.bytes, message: 'Pronto.' });
+          touchLoading(`epg:${key}`, { state: 'ready', bytes: data.bytes, total: data.bytes, message: 'Pronto.' });
           return { data, stats };
         } catch (err) {
+          if (controller.signal.aborted) throw err;
           console.warn('[epg] cache do dia nao pode ser restaurado:', describeError(err));
         }
       }
     }
 
     try {
-      const text = await fetchTextWithRetry(target, state, 3, problemaDoEpg);
+      const text = await fetchTextWithRetry(target, state, 3, problemaDoEpg, controller.signal);
+      if (controller.signal.aborted) {
+        const err = new Error('Download cancelado.');
+        err.name = 'AbortError';
+        throw err;
+      }
       state.state = 'parsing';
       state.message = 'Indexando programação...';
       const data = await parseEpg(text);
@@ -879,18 +960,27 @@ async function loadEpg(rawUrl, refresh = false) {
         ms: Date.now() - started,
         cached: false,
       };
+      if (controller.signal.aborted) {
+        const err = new Error('Download cancelado.');
+        err.name = 'AbortError';
+        throw err;
+      }
       // Grava o XMLTV de hoje: nas proximas entradas o EPG volta sem baixar.
       saveEpgCache(key, text).catch((err) => {
         console.warn('[epg] nao foi possivel gravar o cache do dia:', describeError(err));
       });
       currentEpg = data;
       currentEpgUrl = key;
-      loadingState.set(`epg:${key}`, { state: 'ready', bytes: data.bytes, total: data.bytes, message: 'Pronto.' });
+      touchLoading(`epg:${key}`, { state: 'ready', bytes: data.bytes, total: data.bytes, message: 'Pronto.' });
       return { data, stats };
     } catch (err) {
+      if (controller.signal.aborted || isAbortError(err)) {
+        loadingState.delete(`epg:${key}`);
+        throw err;
+      }
       const message = describeError(err);
       // Sem cache: provedor fora do ar significa EPG indisponivel.
-      loadingState.set(`epg:${key}`, { state: 'error', bytes: 0, total: 0, message, error: message });
+      touchLoading(`epg:${key}`, { state: 'error', bytes: 0, total: 0, message, error: message });
       throw err;
     }
   })();
@@ -900,6 +990,7 @@ async function loadEpg(rawUrl, refresh = false) {
     return await promise;
   } finally {
     if (pendingEpg.get(key) === promise) pendingEpg.delete(key);
+    if (downloadsAtivos.get(`epg:${key}`) === controller) downloadsAtivos.delete(`epg:${key}`);
   }
 }
 
@@ -1726,6 +1817,12 @@ async function handleClearCacheApi(req, res) {
   const epgTarget = normalizeTarget(body.epgUrl);
   const epgKey = epgTarget ? epgTarget.toString() : '';
 
+  // Cancela um download em andamento desta playlist (e do EPG, se houver):
+  // sem isto, o arquivo em cache voltava a ser gravado no mesmo segundo
+  // seguinte ao "limpar cache".
+  cancelarDownload(key);
+  if (epgKey) cancelarDownload(`epg:${epgKey}`);
+
   // Memoria: o indice da playlist, o progresso e a programacao.
   loadingState.delete(key);
   pendingPlaylist.delete(key);
@@ -1987,9 +2084,11 @@ const server = http.createServer(async (req, res) => {
       // `tipo=epg` pede explicitamente o estado do XMLTV, sem misturar com
       // o da playlist (a splash mostrava um e depois o outro, alternando).
       const tipo = searchParams.get('tipo');
-      const state = tipo === 'epg'
+      const entry = tipo === 'epg'
         ? (loadingState.get(`epg:${key}`) || { state: 'idle' })
         : (loadingState.get(key) || { state: 'idle' });
+      // Nao vaza o timestamp interno de controle para o cliente.
+      const { at, ...state } = entry;
       return sendJson(res, 200, state);
     }
 

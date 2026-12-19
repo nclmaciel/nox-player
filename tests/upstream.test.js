@@ -198,6 +198,31 @@ test('fetchUpstream recusa protocolo fora de http/https', async () => {
   await assert.rejects(() => fetchUpstream('file:///etc/passwd'), /http/i);
 });
 
+test('fetchUpstream rejeita quando o AbortController dispara', async () => {
+  const server = http.createServer(() => { /* nunca responde */ });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const controller = new AbortController();
+  const port = server.address().port;
+  try {
+    const promessa = fetchUpstream(new URL(`http://127.0.0.1:${port}/stream`), {}, 'GET', 30_000, { signal: controller.signal });
+    setTimeout(() => controller.abort(), 50);
+    await assert.rejects(promessa, (err) => {
+      assert.equal(err.name, 'AbortError');
+      return true;
+    });
+  } finally {
+    server.close();
+  }
+});
+
+test('readBuffer aborta no prazo maximo mesmo sem dados', async () => {
+  const { Readable } = await import('node:stream');
+  const res = new Readable({
+    read() { /* nunca emite 'data' e nunca termina */ },
+  });
+  await assert.rejects(readText(res, 1024, 100), /Tempo total/);
+});
+
 test('fetchJson devolve o objeto parseado', async () => {
   const { server, port } = await startLocalServer({ body: '{"ok":true,"itens":[1,2]}' });
   try {
