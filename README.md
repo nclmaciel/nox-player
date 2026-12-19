@@ -87,9 +87,22 @@ npm run desktop -- --tray     # ou NOX_START_HIDDEN=1
 | Variável | Efeito |
 |---|---|
 | `PORT` | porta do servidor local (padrão `4300`) |
-| `HOST` | interface de escuta (padrão `127.0.0.1`; `0.0.0.0` libera a rede local) |
+| `HOST` | interface de escuta (padrão `127.0.0.1`) |
 | `NOX_CACHE_DIR` | onde ficam as playlists baixadas (padrão `.cache/`) |
 | `NOX_CONFIG` | caminho do `config.json` |
+| `NOX_TOKEN` | token de sessão da API local (gerado sozinho no primeiro uso, salvo no `config.json`) |
+| `ALLOW_PRIVATE_TARGETS` | `1` desliga o filtro anti-SSRF (permite stream em IPs privados, p.ex. um NAS) |
+
+## Segurança da API local
+
+O servidor só escuta em `127.0.0.1` e exige, em toda rota `/api/*`, um token de
+sessão (cookie `SameSite=Strict`, gerado no primeiro uso e guardado no
+`config.json`). Páginas de terceiros abertas no navegador **não** conseguem
+ler nem disparar a API — nem mesmo sabendo a porta. Para `HOST=0.0.0.0`
+(acessar de outro aparelho na rede) o mesmo mecanismo vale: quem não abriu o
+app não tem o cookie. Ainda assim, prefira redes confiáveis: o PIN parental é
+de 4 dígitos (com limite de 5 tentativas por minuto) e o tráfego não é
+criptografado.
 
 Exemplo (porta diferente, acesso pela rede de casa):
 
@@ -105,14 +118,26 @@ npm run desktop:dist   # gera o instalador (NSIS) em dist-electron/
 npm run release        # bump -> testes -> tag -> build -> publica a release no GitHub
 ```
 
-Para publicar uma versão nova: atualize `version` no `package.json`, commite e
-rode `npm run release`. O script confere a árvore limpa, roda os testes, cria e
-envia a tag `vX.Y.Z` e o electron-builder builda e publica a release (instalador
-NSIS + `latest.yml`, que o auto-update precisa). O token do GitHub vem do Git
-Credential Manager — o mesmo do `git push` — e não é salvo em lugar nenhum.
+**Caminho recomendado — release pela CI.** Todo push para `main` roda os testes
+(`.github/workflows/ci.yml`). Para publicar:
 
-Sem certificado de código, o Windows mostra o aviso do SmartScreen — para os
-primeiros testadores, "executar assim mesmo".
+1. Atualize `version` no `package.json` (ex.: `1.2.6`) e faça commit na `main`.
+2. Crie e envie a tag: `git tag v1.2.6 && git push origin v1.2.6`.
+3. O workflow `release.yml` roda os testes e publica a release no GitHub com o
+   `GITHUB_TOKEN` do próprio Actions (instalador NSIS + `latest.yml`, com os
+   nomes que o auto-update espera).
+
+**Alternativa local — `npm run release`**: mesma sequência na sua máquina.
+Confere a árvore limpa, roda os testes, cria/envia a tag e publica. O token do
+GitHub vem do Git Credential Manager — o mesmo do `git push` — e não é salvo em
+lugar nenhum.
+
+**Assinatura de código.** Hoje as builds saem sem assinatura e o Windows mostra
+o aviso do SmartScreen ("executar assim mesmo"). Para assinar, adicione um
+certificado como o secret `CSC_LINK` (o `.pfx`/`.p12` em base64) e
+`CSC_KEY_PASSWORD` com a senha dele nos secrets do repositório; o
+`electron-builder` passa a assinar automaticamente. Sem certificado, prefira
+sempre a release via CI (build limpo e reproduzível) em vez de builds manuais.
 
 **Limite que o app não resolve:** a maioria dos painéis libera **1 conexão
 simultânea por conta** (`max_connections`). Cada pessoa precisa da **própria**
