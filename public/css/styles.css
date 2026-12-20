@@ -2721,17 +2721,14 @@ body::after {
 
 /* Cobertura de abertura: fica acima de tudo (inclusive do topo) e some com
    um desvanecimento curto quando a playlist termina de carregar. O fundo e'
-   o preto da marca com um halo violeta discreto no centro, sem imagens
-   externas — o app abre offline. */
+   o preto da marca, sem imagens externas — o app abre offline. */
 .splash {
   position: fixed;
   inset: 0;
   z-index: 9999;
   display: grid;
   place-items: center;
-  background:
-    radial-gradient(60vmin 60vmin at 50% 45%, rgba(var(--nox-violet-rgb), 0.10), transparent 70%),
-    var(--nox-bg);
+  background: var(--nox-bg);
   transition: opacity 0.35s ease, visibility 0.35s ease;
 }
 .splash.saindo {
