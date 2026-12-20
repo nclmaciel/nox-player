@@ -23,16 +23,29 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npm test
+      # A release e' criada uma vez antes do electron-builder: com o upload
+      # paralelo de dois assets (exe e .blockmap) o proprio electron-builder
+      # tentava criar a release duas vezes e um dos uploads falhava com 422
+      # already_exists. Com a release ja existindo, os dois anexam nela.
+      - name: Criar release (se ainda nao existir)
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          VERSION=$(node -p "require('./package.json').version")
+          TAG="v${VERSION}"
+          gh release view "$TAG" >/dev/null 2>&1 || \
+            gh release create "$TAG" --verify-tag --title "$VERSION" --notes "Nox Player ${VERSION}"
       # electron-builder le a configuracao "build" do package.json (alvo NSIS)
-      # e publica a release no GitHub com o GH_TOKEN do Actions. Os nomes dos
-      # assets (com hifens) saem de la e batem com o latest.yml -- o que o
-      # electron-updater precisa para o auto-update funcionar.
+      # e publica os assets na release do tag (incluindo o latest.yml que o
+      # auto-update espera).
       - run: npx electron-builder --publish always
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-      # Assinatura de codigo (opcional): com um certificado .p12/.pfx em
-      # secrets (CSC_LINK em base64) + CSC_KEY_PASSWORD, o electron-builder
-      # assina o instalador automaticamente. Sem eles o build sai sem assinatura
-      # (o Windows mostra o aviso de SmartScreen nos primeiros downloads).
-      #   CSC_LINK: ${{ secrets.CSC_LINK }}
-      #   CSC_KEY_PASSWORD: ${{ secrets.CSC_KEY_PASSWORD }}
+          # Assinatura de codigo (opcional): com um certificado .p12/.pfx em
+          # secrets (CSC_LINK em base64) + CSC_KEY_PASSWORD, o electron-builder
+          # assina o instalador automaticamente. Sem eles o build sai sem
+          # assinatura (o Windows mostra o aviso de SmartScreen).
+          CSC_LINK: ${{ secrets.CSC_LINK }}
+          CSC_KEY_PASSWORD: ${{ secrets.CSC_KEY_PASSWORD }}
