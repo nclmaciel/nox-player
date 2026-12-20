@@ -19,11 +19,14 @@
       worker-src 'self' blob:     - hls.js/mpegts.js usam Worker;
       style-src 'self' 'unsafe-inline' - o CSS inline dos componentes;
       script-src 'self'           - nenhum script remoto (hls/mpegts sao locais);
-      connect-src 'self'          - fetch/XHR so' para a nossa API.
+      connect-src 'self'          - fetch/XHR so' para a nossa API;
+      frame-ancestors 'none'      - a pagina nao pode ser embutida em iframe
+                                    (reforcado pelo cabecalho HTTP do servidor,
+                                    porque frame-ancestors e' ignorado em <meta>).
 
     Sem 'unsafe-inline' em script-src: um XSS injetado nao executa.
   -->
-  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src * data: blob:; media-src 'self' blob:; worker-src 'self' blob:; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self'; form-action 'none'; base-uri 'self'; object-src 'none'" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src * data: blob:; media-src 'self' blob:; worker-src 'self' blob:; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self'; form-action 'none'; base-uri 'self'; object-src 'none'; frame-ancestors 'none'" />
   <link rel="icon" href="/img/favicon.png?v=2" type="image/png" />
   <!-- A camada de identidade (tokens + lockup da marca) vem antes do CSS do
        app: e ela que define a paleta, a tipografia e o movimento. -->

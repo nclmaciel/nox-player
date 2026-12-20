@@ -51,7 +51,14 @@ const { savePlaylistCache, readPlaylistCache, removeCache } = await import('../l
 function startServer(port) {
   return spawn(process.execPath, [SERVER], {
     // ALLOW_PRIVATE_TARGETS: os testes sobem um "provedor" falso em loopback.
-    env: { ...process.env, PORT: String(port), NOX_CACHE_DIR: CACHE_DIR, NOX_TOKEN: NOX_TEST_TOKEN, ALLOW_PRIVATE_TARGETS: '1' },
+    env: {
+      ...process.env,
+      PORT: String(port),
+      NOX_CONFIG: path.join(CACHE_DIR, 'config.json'),
+      NOX_CACHE_DIR: CACHE_DIR,
+      NOX_TOKEN: NOX_TEST_TOKEN,
+      ALLOW_PRIVATE_TARGETS: '1',
+    },
     stdio: ['ignore', 'pipe', 'pipe'],
   });
 }

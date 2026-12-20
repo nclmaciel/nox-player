@@ -62,6 +62,12 @@ const PORT = Number(process.env.PORT || 4300);
 const HOST = process.env.HOST || '127.0.0.1';
 
 const MAX_TEXT_BYTES = 300 * 1024 * 1024;
+// O XMLTV real tem ~7 MB; 60 MB ja' e' um teto folgado (e menor que o da
+// playlist, que carrega dezenas de milhares de linhas).
+const MAX_EPG_BYTES = 60 * 1024 * 1024;
+// A playlist/EPG de demonstracao e' util em dev/testes; no app empacotado o
+// Electron define NOX_DEMO=0 e as rotas /demo/* deixam de existir.
+const DEMO_ENABLED = process.env.NOX_DEMO !== '0';
 const DEFAULT_LIMIT = 200;
 const MAX_LIMIT = 500;
 
@@ -77,36 +83,246 @@ const MAX_LIMIT = 500;
 // nao guarda nem sugere nenhuma — ele apenas indexa e serve o que o
 // usuario pediu.
 //
-//   { "parentalPin": "0000" }
+// O arquivo guarda o token de sessao e o PIN do controle dos pais em forma de
+// hash scrypt (nunca o PIN em texto claro). A escrita e' atomica e o ultimo
+// arquivo bom fica tambem em `config.json.bak`: se o principal corromper, o
+// servidor recupera o backup; se nenhum dos dois for valido, o controle dos
+// pais trava (fail-closed) em vez de voltar ao PIN padrao.
 //
 // O config.json do projeto (a pasta dele pode ser apontada para outro
 // arquivo — e' assim que os testes nao mexem no config de verdade).
 const CONFIG_FILE = process.env.NOX_CONFIG
   ? path.resolve(process.env.NOX_CONFIG)
   : path.join(__dirname, 'config.json');
+const CONFIG_BACKUP = `${CONFIG_FILE}.bak`;
 
-function loadLocalConfig() {
-  const file = CONFIG_FILE;
+/** Parametros do scrypt usado no hash do PIN (formato gravado no config). */
+const PIN_SCRYPT = { N: 16384, r: 8, p: 1, keylen: 32 };
+/** Formato do hash: scrypt$N$r$p$sal(hex)$chave(hex). */
+const PIN_HASH_RE = /^scrypt\$16384\$8\$1\$([0-9a-f]{32})\$([0-9a-f]{64})$/;
+const API_TOKEN_RE = /^[a-f0-9]{48,64}$/i;
+
+/** Gera o hash scrypt (sal aleatorio) de um PIN de 4 digitos. */
+function hashPin(pin) {
+  const salt = crypto.randomBytes(16);
+  const key = crypto.scryptSync(String(pin), salt, PIN_SCRYPT.keylen, {
+    N: PIN_SCRYPT.N, r: PIN_SCRYPT.r, p: PIN_SCRYPT.p,
+  });
+  return `scrypt$${PIN_SCRYPT.N}$${PIN_SCRYPT.r}$${PIN_SCRYPT.p}$${salt.toString('hex')}$${key.toString('hex')}`;
+}
+
+function hashPinValido(valor) {
+  return typeof valor === 'string' && PIN_HASH_RE.test(valor);
+}
+
+/** Confere um PIN contra o hash gravado, em tempo constante. */
+function pinConfereHash(pin, hash) {
+  const m = PIN_HASH_RE.exec(String(hash || ''));
+  if (!m) return false;
+  const informado = String(pin || '').trim();
+  if (!/^\d{4}$/.test(informado)) return false;
   try {
-    const parsed = JSON.parse(fs.readFileSync(file, 'utf8'));
-    return {
-      // PIN do controle dos pais: 4 digitos. O padrao e' "0000".
-      parentalPin: typeof parsed.parentalPin === 'string' && /^\d{4}$/.test(parsed.parentalPin.trim())
-        ? parsed.parentalPin.trim()
-        : '0000',
-      // Token de sessao da API local: gerado na primeira execucao e guardado
-      // aqui. So o navegador que carregou o app recebe o cookie com ele.
-      apiToken: typeof parsed.apiToken === 'string' && /^[a-f0-9]{48,64}$/i.test(parsed.apiToken.trim())
-        ? parsed.apiToken.trim()
-        : '',
-    };
+    const salt = Buffer.from(m[1], 'hex');
+    const esperado = Buffer.from(m[2], 'hex');
+    const obtido = crypto.scryptSync(informado, salt, PIN_SCRYPT.keylen, {
+      N: PIN_SCRYPT.N, r: PIN_SCRYPT.r, p: PIN_SCRYPT.p,
+    });
+    return crypto.timingSafeEqual(obtido, esperado);
   } catch {
-    // Sem config.json (ou com JSON invalido): o app segue com o PIN padrao.
-    return { parentalPin: '0000', apiToken: '' };
+    return false;
   }
 }
 
-const CONFIG = loadLocalConfig();
+/**
+ * Le e valida um arquivo de config.
+ *
+ * Devolve `{ existe, ok, data, raw }`. Arquivo ausente e' valido (config
+ * padrao); JSON quebrado, raiz que nao e' objeto ou campo conhecido com
+ * tipo/formato errado sao invalidos (o chamador decide entre backup e
+ * fail-closed).
+ */
+function lerArquivoConfig(file) {
+  let raw;
+  try {
+    raw = fs.readFileSync(file, 'utf8');
+  } catch (err) {
+    if (err && err.code === 'ENOENT') return { existe: false, ok: true, data: {}, raw: '' };
+    return { existe: true, ok: false, data: {}, raw: '' };
+  }
+  let parsed;
+  try { parsed = JSON.parse(raw); } catch { return { existe: true, ok: false, data: {}, raw }; }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    return { existe: true, ok: false, data: {}, raw };
+  }
+  if ('apiToken' in parsed) {
+    if (typeof parsed.apiToken !== 'string') return { existe: true, ok: false, data: {}, raw };
+    if (parsed.apiToken.trim() && !API_TOKEN_RE.test(parsed.apiToken.trim())) {
+      return { existe: true, ok: false, data: {}, raw };
+    }
+  }
+  if ('parentalPinHash' in parsed && !hashPinValido(parsed.parentalPinHash)) {
+    return { existe: true, ok: false, data: {}, raw };
+  }
+  if ('parentalPin' in parsed) {
+    // Formato legado (texto claro): aceito so' para migrar para o hash; um
+    // valor que nao seja 4 digitos e' estrutura invalida.
+    const legado = parsed.parentalPin;
+    if (typeof legado !== 'string' || !/^\d{4}$/.test(legado.trim())) {
+      return { existe: true, ok: false, data: {}, raw };
+    }
+  }
+  return { existe: true, ok: true, data: parsed, raw };
+}
+
+/**
+ * Escrita atomica: arquivo temporario exclusivo na mesma pasta, fsync e
+ * rename por cima do destino. Um crash no meio deixa o arquivo antigo
+ * intacto (nunca um JSON pela metade).
+ */
+function escreverAtomico(destino, texto) {
+  const dir = path.dirname(destino);
+  try { fs.mkdirSync(dir, { recursive: true }); } catch { /* pasta ja existe */ }
+  const tmp = path.join(dir, `.${path.basename(destino)}.${process.pid}.${crypto.randomBytes(6).toString('hex')}.tmp`);
+  let fd = null;
+  try {
+    fd = fs.openSync(tmp, 'wx', 0o600);
+    fs.writeFileSync(fd, texto, 'utf8');
+    fs.fsyncSync(fd);
+    fs.closeSync(fd);
+    fd = null;
+    fs.renameSync(tmp, destino);
+  } catch (err) {
+    if (fd !== null) { try { fs.closeSync(fd); } catch { /* ja fechado */ } }
+    try { fs.unlinkSync(tmp); } catch { /* temporario nao criado */ }
+    throw err;
+  }
+}
+
+/**
+ * Carrega o config.json no inicio: principal -> backup (`.bak`) -> bloqueado.
+ *
+ * - Principal valido: usa. PIN legado (texto claro) ou ausente ganha hash na
+ *   memoria e e' migrado no primeiro save.
+ * - Principal corrompido e backup valido: usa o backup (e reescreve o
+ *   principal com ele, se possivel).
+ * - Nenhum valido: modo fail-closed (`corrompido`), sem cair para 0000.
+ */
+function carregarConfigInicial() {
+  const principal = lerArquivoConfig(CONFIG_FILE);
+  let escolhido = principal;
+  let recuperadoBak = false;
+  let corrompido = false;
+  let rawBom = principal.raw;
+
+  if (!principal.ok) {
+    const backup = lerArquivoConfig(CONFIG_BACKUP);
+    if (backup.ok && backup.existe) {
+      escolhido = backup;
+      recuperadoBak = true;
+      rawBom = backup.raw;
+    } else {
+      corrompido = true;
+    }
+  }
+
+  if (corrompido) {
+    return {
+      apiToken: '',
+      parentalPinHash: hashPin('0000'),
+      corrompido: true,
+      recuperadoBak: false,
+      migrar: false,
+      rawBom: '',
+    };
+  }
+
+  const data = escolhido.data;
+  let parentalPinHash = '';
+  let migrar = false;
+  if (hashPinValido(data.parentalPinHash)) {
+    parentalPinHash = data.parentalPinHash;
+  } else if (typeof data.parentalPin === 'string') {
+    parentalPinHash = hashPin(data.parentalPin.trim());
+    migrar = true;
+  } else {
+    // Config valido sem PIN (instalacao nova ou so' com apiToken): padrao 0000.
+    parentalPinHash = hashPin('0000');
+    migrar = true;
+  }
+  if ('parentalPin' in data) migrar = true; // remove o texto claro legado
+  const apiToken = typeof data.apiToken === 'string' && API_TOKEN_RE.test(data.apiToken.trim())
+    ? data.apiToken.trim()
+    : '';
+  return { apiToken, parentalPinHash, corrompido: false, recuperadoBak, migrar, rawBom };
+}
+
+const CONFIG = carregarConfigInicial();
+
+// Estado do controle dos pais em memoria. `configBloqueado` e' o fail-closed:
+// com o config corrompido (sem backup valido) nenhum PIN abre nada — nem o
+// 0000 — ate o arquivo ser corrigido/removido.
+let configBloqueado = CONFIG.corrompido === true;
+let parentalPinHash = CONFIG.parentalPinHash;
+let pinPadrao = pinConfereHash('0000', parentalPinHash);
+
+/**
+ * Grava o config.json preservando o resto das chaves, de forma atomica e
+ * mantendo o backup do ultimo arquivo bom.
+ *
+ * O PIN em texto claro (`parentalPin`, formato legado) nunca e' gravado e e'
+ * removido do arquivo. As chaves de playlist (`playlistUrl`/`epgUrl`) tambem
+ * saem: o player nao tem playlist padrao.
+ *
+ * @param {object} patch campos a atualizar
+ */
+function saveLocalConfig(patch) {
+  if (configBloqueado) throw new Error('config.json corrompido: gravacao bloqueada');
+  let atual = {};
+  let rawAtual = null;
+  try {
+    rawAtual = fs.readFileSync(CONFIG_FILE, 'utf8');
+  } catch (err) {
+    if (!err || err.code !== 'ENOENT') throw err;
+  }
+  if (rawAtual !== null) {
+    let parsed;
+    try { parsed = JSON.parse(rawAtual); } catch { throw new Error('config.json invalido'); }
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      throw new Error('config.json invalido');
+    }
+    atual = parsed;
+  }
+  const novo = { ...atual, ...patch };
+  delete novo.playlistUrl;
+  delete novo.epgUrl;
+  delete novo.parentalPin;
+  if (!hashPinValido(novo.parentalPinHash)) delete novo.parentalPinHash;
+  if (typeof novo.apiToken === 'string' && !API_TOKEN_RE.test(novo.apiToken.trim())) {
+    delete novo.apiToken;
+  }
+  const texto = `${JSON.stringify(novo, null, 2)}\n`;
+  escreverAtomico(CONFIG_FILE, texto);
+  // O backup guarda o mesmo ultimo conteudo bom; falha em grava-lo nao
+  // desfaz o save principal.
+  try { escreverAtomico(CONFIG_BACKUP, texto); } catch { /* melhor esforco */ }
+  return novo;
+}
+
+// Recuperou o backup porque o principal corrompeu: reescreve o principal com
+// o conteudo bom (se o disco deixar) antes de qualquer outro save.
+if (!configBloqueado && CONFIG.recuperadoBak) {
+  try {
+    const bom = CONFIG.rawBom.endsWith('\n') ? CONFIG.rawBom : `${CONFIG.rawBom}\n`;
+    escreverAtomico(CONFIG_FILE, bom);
+  } catch { /* segue com o backup em memoria */ }
+}
+
+// Migracao transparente do PIN legado/ausente para o hash: some com o texto
+// claro do arquivo ja' no primeiro boot. Falha aqui nao impede o app de
+// funcionar (o hash em memoria vale; o proximo save persiste).
+if (!configBloqueado && CONFIG.migrar) {
+  try { saveLocalConfig({ parentalPinHash }); } catch { /* proximo save tenta de novo */ }
+}
 
 /**
  * Token que autoriza chamadas a /api/*.
@@ -124,49 +340,40 @@ const API_TOKEN = (() => {
   if (fromEnv.length >= 8) return fromEnv;
   if (CONFIG.apiToken) return CONFIG.apiToken;
   const generated = crypto.randomBytes(24).toString('hex');
-  try { saveLocalConfig({ apiToken: generated }); } catch { /* usa em memoria */ }
+  if (!configBloqueado) {
+    try { saveLocalConfig({ apiToken: generated, parentalPinHash }); } catch { /* usa em memoria */ }
+  }
   return generated;
 })();
-
-// O PIN pode ser trocado em tempo de execucao (Configuracoes -> Controle dos
-// pais): o valor novo e' gravado no config.json.
-let parentalPin = CONFIG.parentalPin || '0000';
-
-/**
- * Grava o config.json preservando o resto das chaves.
- *
- * As chaves de playlist (`playlistUrl`/`epgUrl`) sao removidas: o player nao
- * tem playlist padrao — uma URL antiga esquecida no arquivo so faria
- * confusao (ela nao e' lida por nada).
- *
- * @param {object} patch campos a atualizar
- */
-function saveLocalConfig(patch) {
-  const file = CONFIG_FILE;
-  let atual = {};
-  try {
-    atual = JSON.parse(fs.readFileSync(file, 'utf8'));
-  } catch { /* arquivo novo: comeca vazio */ }
-  const novo = { ...atual, ...patch };
-  delete novo.playlistUrl;
-  delete novo.epgUrl;
-  fs.writeFileSync(file, `${JSON.stringify(novo, null, 2)}\n`, 'utf8');
-  return novo;
-}
 
 /**
  * O PIN informado bate com o configurado?
  *
+ * O hash fica em memoria (nunca o PIN em texto claro no arquivo). Para nao
+ * rodar um scrypt (~40 ms) em cada request que traz o header X-Parental-Pin,
+ * o ultimo PIN validado fica num cache curto, invalidado quando o PIN muda.
+ *
  * @param {string} pin
  * @returns {boolean}
  */
+const PIN_CACHE_MS = 5 * 60 * 1000;
+let pinCache = { hash: '', pin: '', ate: 0 };
+
+function limparCachePin() {
+  pinCache = { hash: '', pin: '', ate: 0 };
+}
+
 function pinValido(pin) {
+  if (configBloqueado) return false;
   const informado = String(pin || '').trim();
-  if (!informado) return false;
-  const a = Buffer.from(informado);
-  const b = Buffer.from(String(parentalPin));
-  if (a.length !== b.length) return false;
-  return crypto.timingSafeEqual(a, b);
+  if (!/^\d{4}$/.test(informado)) return false;
+  const agora = Date.now();
+  if (pinCache.hash === parentalPinHash && agora < pinCache.ate && tokenIgual(informado, pinCache.pin)) {
+    return true;
+  }
+  if (!pinConfereHash(informado, parentalPinHash)) return false;
+  pinCache = { hash: parentalPinHash, pin: informado, ate: agora + PIN_CACHE_MS };
+  return true;
 }
 
 /**
@@ -335,6 +542,9 @@ function isAbortError(err) {
 let currentPlaylist = null; // indice em memoria da playlist carregada
 let currentEpg = null;
 let currentEpgUrl = ''; // chave (URL normalizada) do EPG em currentEpg
+// Cache do epgIdFor por objeto de EPG (WeakMap: some junto com o EPG): sem
+// ele, /api/epg/now refaz a busca por nome/tvg-id de cada canal a cada request.
+const epgIdCache = new WeakMap(); // epg -> Map(channelId -> epgId|null)
 
 /* Detalhes de VOD: sessao sinopse/elenco/temporadas moram na API do provedor
  * (player_api.php) e sao buscados sob demanda. Estes caches evitam repetir o
@@ -342,6 +552,9 @@ let currentEpgUrl = ''; // chave (URL normalizada) do EPG em currentEpg
  * de episodios de uma serie). */
 const VOD_TTL = 10 * 60 * 1000;
 const VOD_INFO_MAX = 400; // detalhes montados + episodio -> series_id (leve)
+// Teto de memoria dos detalhes de VOD: 400 sinopses/elenco/temporadas podem
+// passar de dezenas de MB; 8 MB e' sobra para o uso normal e protege o PC.
+const VOD_INFO_MAX_BYTES = 8 * 1024 * 1024;
 const VOD_LIST_MAX = 16; // categorias + listas de series (~0,5 MB por lista)
 const vodInfoCache = new Map(); // "movie:<id>" / "serie:<id>" -> { data, at }
 const vodListCache = new Map(); // base|user(:categoria) -> { data, at }
@@ -395,7 +608,7 @@ function sendJson(res, status, value) {
 }
 
 /** Baixa um recurso texto com progresso (a playlist tem dezenas de MB). */
-async function fetchTextWithProgress(url, state, signal = undefined) {
+async function fetchTextWithProgress(url, state, signal = undefined, maxBytes = MAX_TEXT_BYTES) {
   const { req, res } = await fetchUpstream(url, {}, 'GET', 180_000, { signal });
   if (res.statusCode >= 400) {
     req.destroy();
@@ -406,11 +619,11 @@ async function fetchTextWithProgress(url, state, signal = undefined) {
     throw err;
   }
   const total = Number(res.headers['content-length'] || 0);
-  if (total && total > MAX_TEXT_BYTES) {
+  if (total && total > maxBytes) {
     req.destroy();
     throw new Error(`Arquivo muito grande (${(total / 1024 / 1024).toFixed(0)} MB)`);
   }
-  const buffer = await readBuffer(res, MAX_TEXT_BYTES, (size) => {
+  const buffer = await readBuffer(res, maxBytes, (size) => {
     if (state) {
       state.bytes = size;
       state.total = total;
@@ -463,7 +676,7 @@ function isTransientError(err) {
  * @param {AbortSignal} [signal] cancela tudo (cache limpo / troca de playlist)
  * @returns {Promise<string>} o texto baixado
  */
-async function fetchTextWithRetry(target, state, tentativas = 3, validar = null, signal = undefined) {
+async function fetchTextWithRetry(target, state, tentativas = 3, validar = null, signal = undefined, maxBytes = MAX_TEXT_BYTES) {
   let ultimoErro = null;
   for (let i = 0; i < tentativas; i += 1) {
     if (signal && signal.aborted) {
@@ -472,7 +685,7 @@ async function fetchTextWithRetry(target, state, tentativas = 3, validar = null,
       throw err;
     }
     try {
-      const text = await fetchTextWithProgress(target, state, signal);
+      const text = await fetchTextWithProgress(target, state, signal, maxBytes);
       if (validar) {
         const problema = validar(text);
         if (problema) {
@@ -650,54 +863,70 @@ async function loadPlaylist(rawUrl, refresh = false) {
     touchLoading(key, state);
     const started = Date.now();
 
+    /** Restaura o indice do cache em disco (de hoje), opcionalmente marcado stale. */
+    const restaurarDoCache = async (salvo, stale) => {
+      state.state = 'parsing';
+      state.message = stale
+        ? 'Provedor indisponivel: usando a playlist de hoje...'
+        : 'Restaurando a playlist de hoje...';
+      const parsed = await parseM3U(salvo.m3u, key, (lines, channels) => {
+        state.message = `Indexando canais... (${channels.toLocaleString('pt-BR')})`;
+      });
+      if (controller.signal.aborted) {
+        const err = new Error('Download cancelado.');
+        err.name = 'AbortError';
+        throw err;
+      }
+      // As categorias oficiais do provedor foram gravadas junto: sem elas a
+      // lista de categorias voltaria a ser a dos grupos da M3U.
+      const data = organizeCategories(parsed, salvo.meta.categories || null);
+      data.adult = analyzeAdultContent(data);
+      currentPlaylist = data;
+      rememberUrl(key).catch(() => { /* lista de URLs e' um extra */ });
+      touchLoading(key, {
+        state: 'ready',
+        bytes: salvo.meta.bytes || data.bytes,
+        total: salvo.meta.bytes || data.bytes,
+        message: 'Pronto.',
+      });
+      return {
+        data,
+        stats: {
+          total: data.total,
+          bytes: data.bytes,
+          fetchMs: 0,
+          parseMs: Date.now() - started,
+          organizeMs: 0,
+          cached: true,
+          stale: Boolean(stale),
+        },
+      };
+    };
+
+    /**
+     * Tenta o cache do dia. Devolve o resultado ou null (sem cache de hoje ou
+     * cache ilegivel). Cancelamento sempre propaga.
+     */
+    const tentarCacheDoDia = async (stale) => {
+      const salvo = await readPlaylistCache(key).catch(() => null);
+      if (!salvo || !guardadoHoje(salvo.meta && salvo.meta.savedAt)) return null;
+      try {
+        return await restaurarDoCache(salvo, stale);
+      } catch (err) {
+        if (controller.signal.aborted || isAbortError(err)) throw err;
+        // Cache corrompido/ilegivel: segue para o download normal.
+        console.warn('[playlist] cache do dia nao pode ser restaurado:', describeError(err));
+        return null;
+      }
+    };
+
     // --- cache do dia ---------------------------------------------------
     // Se esta playlist ja' foi buscada hoje, nao baixa os 90 MB de novo: le o
     // que ficou gravado e reindexa. `refresh=1` (o botao "Recarregar" e a
     // primeira entrada do dia) ignora o cache e busca do provedor.
     if (!refresh) {
-      const salvo = await readPlaylistCache(key).catch(() => null);
-      if (salvo && guardadoHoje(salvo.meta && salvo.meta.savedAt)) {
-        try {
-          state.state = 'parsing';
-          state.message = 'Restaurando a playlist de hoje...';
-          const parsed = await parseM3U(salvo.m3u, key, (lines, channels) => {
-            state.message = `Indexando canais... (${channels.toLocaleString('pt-BR')})`;
-          });
-          // As categorias oficiais do provedor foram gravadas junto: sem elas a
-          // lista de categorias voltaria a ser a dos grupos da M3U.
-          if (controller.signal.aborted) {
-            const err = new Error('Download cancelado.');
-            err.name = 'AbortError';
-            throw err;
-          }
-          const data = organizeCategories(parsed, salvo.meta.categories || null);
-          data.adult = analyzeAdultContent(data);
-          currentPlaylist = data;
-          rememberUrl(key).catch(() => { /* lista de URLs e' um extra */ });
-          touchLoading(key, {
-            state: 'ready',
-            bytes: salvo.meta.bytes || data.bytes,
-            total: salvo.meta.bytes || data.bytes,
-            message: 'Pronto.',
-          });
-          return {
-            data,
-            stats: {
-              total: data.total,
-              bytes: data.bytes,
-              fetchMs: 0,
-              parseMs: Date.now() - started,
-              organizeMs: 0,
-              cached: true,
-            },
-          };
-        } catch (err) {
-          // Cancelado: nao vale a pena cair para o download de rede.
-          if (controller.signal.aborted) throw err;
-          // Cache corrompido/ilegivel: segue para o download normal.
-          console.warn('[playlist] cache do dia nao pode ser restaurado:', describeError(err));
-        }
-      }
+      const restaurado = await tentarCacheDoDia(false);
+      if (restaurado) return restaurado;
     }
 
     try {
@@ -738,6 +967,7 @@ async function loadPlaylist(rawUrl, refresh = false) {
         parseMs,
         organizeMs,
         cached: false,
+        stale: false,
       };
       // Guarda em disco o que acabou de baixar: e' o que poupa o download de 90 MB
       // nas proximas entradas do app HOJE. Falha ao gravar nao impede o uso —
@@ -762,9 +992,17 @@ async function loadPlaylist(rawUrl, refresh = false) {
         loadingState.delete(key);
         throw err;
       }
+      // Provedor falhou (inclusive no refresh=1): com o cache de hoje em
+      // disco, devolve o indice salvo marcado como stale em vez de 502.
+      try {
+        const restaurado = await tentarCacheDoDia(true);
+        if (restaurado) return restaurado;
+      } catch (cacheErr) {
+        if (controller.signal.aborted || isAbortError(cacheErr)) loadingState.delete(key);
+        throw cacheErr;
+      }
       const message = describeError(err);
-      // Sem cache: se o provedor falhar, a falha e' reportada. Nao existe
-      // indice antigo para servir no lugar do conteudo novo.
+      // Sem cache de hoje: a falha e' reportada.
       touchLoading(key, { state: 'error', bytes: 0, total: 0, message, error: message });
       throw err;
     }
@@ -807,7 +1045,8 @@ function playlistSummary(data, stats, unlocked = false) {
     parental: {
       required: true,
       unlocked: Boolean(unlocked),
-      padrao: parentalPin === '0000',
+      padrao: !configBloqueado && pinPadrao,
+      bloqueado: configBloqueado,
     },
     // De onde veio cada lista: 'xtream' (API do provedor), 'playlist'
     // (grupos da M3U) ou 'mixed' (os dois).
@@ -909,42 +1148,59 @@ async function loadEpg(rawUrl, refresh = false) {
     touchLoading(`epg:${key}`, state);
     const started = Date.now();
 
+    /** Restaura o EPG gravado hoje, opcionalmente marcado stale. */
+    const restaurarDoCache = async (salvo, stale) => {
+      state.state = 'parsing';
+      state.message = stale
+        ? 'Provedor indisponivel: usando a programacao de hoje...'
+        : 'Restaurando a programacao de hoje...';
+      const data = await parseEpg(salvo.xml);
+      if (controller.signal.aborted) {
+        const err = new Error('Download cancelado.');
+        err.name = 'AbortError';
+        throw err;
+      }
+      const stats = {
+        channels: data.channelCount,
+        programmes: data.programmeCount,
+        bytes: data.bytes,
+        ms: Date.now() - started,
+        cached: true,
+        stale: Boolean(stale),
+      };
+      currentEpg = data;
+      currentEpgUrl = key;
+      touchLoading(`epg:${key}`, { state: 'ready', bytes: data.bytes, total: data.bytes, message: 'Pronto.' });
+      return { data, stats };
+    };
+
+    /**
+     * Tenta o cache do dia. Devolve o resultado ou null (sem cache de hoje ou
+     * cache ilegivel). Cancelamento sempre propaga.
+     */
+    const tentarCacheDoDia = async (stale) => {
+      const salvo = await readEpgCache(key).catch(() => null);
+      if (!salvo || !guardadoHoje(salvo.meta && salvo.meta.savedAt)) return null;
+      try {
+        return await restaurarDoCache(salvo, stale);
+      } catch (err) {
+        if (controller.signal.aborted || isAbortError(err)) throw err;
+        console.warn('[epg] cache do dia nao pode ser restaurado:', describeError(err));
+        return null;
+      }
+    };
+
     // --- cache do dia ---------------------------------------------------
     // Se o XMLTV deste EPG ja' foi buscado hoje, nao baixa os 7 MB de novo:
     // le o que ficou gravado e reindexa. `refresh=1` (a primeira entrada do
     // dia e o botao "Recarregar") ignora o cache e busca do provedor.
     if (!refresh) {
-      const salvo = await readEpgCache(key).catch(() => null);
-      if (salvo && guardadoHoje(salvo.meta && salvo.meta.savedAt)) {
-        try {
-          state.state = 'parsing';
-          state.message = 'Restaurando a programacao de hoje...';
-          const data = await parseEpg(salvo.xml);
-          if (controller.signal.aborted) {
-            const err = new Error('Download cancelado.');
-            err.name = 'AbortError';
-            throw err;
-          }
-          const stats = {
-            channels: data.channelCount,
-            programmes: data.programmeCount,
-            bytes: data.bytes,
-            ms: Date.now() - started,
-            cached: true,
-          };
-          currentEpg = data;
-          currentEpgUrl = key;
-          touchLoading(`epg:${key}`, { state: 'ready', bytes: data.bytes, total: data.bytes, message: 'Pronto.' });
-          return { data, stats };
-        } catch (err) {
-          if (controller.signal.aborted) throw err;
-          console.warn('[epg] cache do dia nao pode ser restaurado:', describeError(err));
-        }
-      }
+      const restaurado = await tentarCacheDoDia(false);
+      if (restaurado) return restaurado;
     }
 
     try {
-      const text = await fetchTextWithRetry(target, state, 3, problemaDoEpg, controller.signal);
+      const text = await fetchTextWithRetry(target, state, 3, problemaDoEpg, controller.signal, MAX_EPG_BYTES);
       if (controller.signal.aborted) {
         const err = new Error('Download cancelado.');
         err.name = 'AbortError';
@@ -959,6 +1215,7 @@ async function loadEpg(rawUrl, refresh = false) {
         bytes: data.bytes,
         ms: Date.now() - started,
         cached: false,
+        stale: false,
       };
       if (controller.signal.aborted) {
         const err = new Error('Download cancelado.');
@@ -978,8 +1235,17 @@ async function loadEpg(rawUrl, refresh = false) {
         loadingState.delete(`epg:${key}`);
         throw err;
       }
+      // Provedor falhou (inclusive no refresh=1): com o cache de hoje em
+      // disco, devolve a grade salva marcada como stale em vez de 502.
+      try {
+        const restaurado = await tentarCacheDoDia(true);
+        if (restaurado) return restaurado;
+      } catch (cacheErr) {
+        if (controller.signal.aborted || isAbortError(cacheErr)) loadingState.delete(`epg:${key}`);
+        throw cacheErr;
+      }
       const message = describeError(err);
-      // Sem cache: provedor fora do ar significa EPG indisponivel.
+      // Sem cache de hoje: provedor fora do ar significa EPG indisponivel.
       touchLoading(`epg:${key}`, { state: 'error', bytes: 0, total: 0, message, error: message });
       throw err;
     }
@@ -1210,15 +1476,11 @@ function handleChannelsApi(req, res, query) {
 
 async function handleChannelsByIdsApi(req, res, { historyOnly = false } = {}) {
   if (!currentPlaylist) return sendJson(res, 409, { ok: false, error: 'Nenhuma playlist carregada ainda.' });
-  const chunks = [];
-  for await (const chunk of req) chunks.push(chunk);
-  let ids = [];
-  try {
-    const parsed = JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}');
-    ids = Array.isArray(parsed.ids) ? parsed.ids.slice(0, 5000) : [];
-  } catch {
-    return sendJson(res, 400, { ok: false, error: 'Corpo JSON invalido.' });
-  }
+  // Mesmo teto de corpo JSON das outras rotas POST (64 KB): sem isso um
+  // cliente local conseguia empilhar chunks sem limite na memoria.
+  const body = await readJsonBody(req);
+  if (!body) return sendJson(res, 400, { ok: false, error: 'Corpo JSON invalido.' });
+  const ids = Array.isArray(body.ids) ? body.ids.slice(0, 5000) : [];
   // O indice guarda id -> canal: antes este handler reconstruia um Map com
   // 316 mil entradas a cada chamada (o filtro de favoritos dispara uma por
   // pagina rolada).
@@ -1343,10 +1605,33 @@ async function emLote(tarefas, limite = 4) {
   await Promise.all(workers);
 }
 
-/** Grava no cache e descarta os mais antigos quando passa do limite. */
-function vodCachePut(cache, key, value, max) {
-  cache.set(key, { data: value, at: Date.now() });
+/** Tamanho aproximado (em bytes) de um valor guardado no cache. */
+function tamanhoCache(value) {
+  try { return Buffer.byteLength(JSON.stringify(value) ?? '', 'utf8'); } catch { return 0; }
+}
+
+/**
+ * Grava no cache e descarta os mais antigos quando passa do limite.
+ *
+ * `max` limita a contagem; `maxBytes` (opcional) limita a memoria somando o
+ * tamanho aproximado das entradas. Um valor maior que o teto nao e' guardado.
+ */
+function vodCachePut(cache, key, value, max, maxBytes = Infinity) {
+  const limitarBytes = Number.isFinite(maxBytes);
+  const bytes = limitarBytes ? tamanhoCache(value) : 0;
+  if (limitarBytes && bytes > maxBytes) return;
+  cache.delete(key);
+  cache.set(key, { data: value, at: Date.now(), bytes });
   while (cache.size > max) cache.delete(cache.keys().next().value);
+  if (limitarBytes) {
+    let total = 0;
+    for (const entry of cache.values()) total += entry.bytes || 0;
+    while (total > maxBytes && cache.size > 0) {
+      const primeiro = cache.keys().next().value;
+      total -= cache.get(primeiro)?.bytes || 0;
+      cache.delete(primeiro);
+    }
+  }
 }
 
 /**
@@ -1442,7 +1727,7 @@ async function buildVodDetail(channel) {
       // cobrem o soluço passageiro (1,5 s no total) e falham rapido.
       const raw = await comTentativa(() => playerApi(creds, 'get_vod_info', `&vod_id=${vodId}`), 3);
       const detail = normalizeMovie(channel, raw.info || {}, raw.movie_data || {});
-      vodCachePut(vodInfoCache, `movie:${vodId}`, detail, VOD_INFO_MAX);
+      vodCachePut(vodInfoCache, `movie:${vodId}`, detail, VOD_INFO_MAX, VOD_INFO_MAX_BYTES);
       return detail;
     });
   }
@@ -1466,7 +1751,7 @@ async function buildVodDetail(channel) {
       entry = matchSeries(channel.name, list);
       if (!entry) throw new Error('Nao foi possivel identificar a serie deste episodio no provedor.');
       sid = String(entry.series_id);
-      vodCachePut(vodInfoCache, epKey, sid, VOD_INFO_MAX);
+      vodCachePut(vodInfoCache, epKey, sid, VOD_INFO_MAX, VOD_INFO_MAX_BYTES);
     }
     const detail = await withPendingVod(`serie:${sid}`, async () => {
       const cached = vodCacheGet(vodInfoCache, `serie:${sid}`);
@@ -1474,7 +1759,7 @@ async function buildVodDetail(channel) {
       const raw = await comTentativa(() => playerApi(creds, 'get_series_info', `&series_id=${encodeURIComponent(sid)}`));
       const data = normalizeSeries(channel, entry || {}, raw.info || {}, raw.episodes || {}, creds, raw.seasons || []);
       if (!data.temporadas.length) throw new Error('O provedor nao retornou episodios para esta serie.');
-      vodCachePut(vodInfoCache, `serie:${sid}`, data, VOD_INFO_MAX);
+      vodCachePut(vodInfoCache, `serie:${sid}`, data, VOD_INFO_MAX, VOD_INFO_MAX_BYTES);
       return data;
     });
     return detail;
@@ -1567,7 +1852,7 @@ async function resolveSeriesCovers(ids) {
       const capa = String(info.movie_image || info.cover_big || info.cover || '').trim();
       if (capa) {
         covers[id] = capa;
-        vodCachePut(vodInfoCache, `capa:${id}`, capa, VOD_INFO_MAX);
+        vodCachePut(vodInfoCache, `capa:${id}`, capa, VOD_INFO_MAX, VOD_INFO_MAX_BYTES);
       } else {
         usarCapaDaPlaylist(id);
       }
@@ -1607,7 +1892,7 @@ async function resolveSeriesCovers(ids) {
         // serie fica sem capa — nunca com o cartaz generico da M3U.
         if (!escolha.fromProvider || !escolha.url) continue;
         covers[id] = escolha.url;
-        vodCachePut(vodInfoCache, `capa:${id}`, escolha.url, VOD_INFO_MAX);
+        vodCachePut(vodInfoCache, `capa:${id}`, escolha.url, VOD_INFO_MAX, VOD_INFO_MAX_BYTES);
       }
     } catch {
       // Categoria fora do ar: nenhuma serie do grupo recebe capa.
@@ -1644,7 +1929,20 @@ function handleParentalStatusApi(res) {
   return sendJson(res, 200, {
     ok: true,
     required: true,
-    padrao: parentalPin === '0000',
+    padrao: !configBloqueado && pinPadrao,
+    bloqueado: configBloqueado,
+    ...(configBloqueado
+      ? { error: 'config.json corrompido ou invalido. Corrija ou remova o arquivo para redefinir o controle dos pais.' }
+      : {}),
+  });
+}
+
+/** Resposta fail-closed quando o config.json nao tem versao valida (nem no backup). */
+function responderConfigBloqueado(res) {
+  return sendJson(res, 423, {
+    ok: false,
+    bloqueado: true,
+    error: 'config.json corrompido ou invalido: controle dos pais bloqueado.',
   });
 }
 
@@ -1653,6 +1951,7 @@ function handleParentalStatusApi(res) {
  * memoria e o envia no header das proximas chamadas).
  */
 async function handleParentalCheckApi(req, res) {
+  if (configBloqueado) return responderConfigBloqueado(res);
   if (pinBloqueado()) {
     res.setHeader('Retry-After', '60');
     return sendJson(res, 429, { ok: false, error: 'Muitas tentativas. Tente de novo em 1 minuto.' });
@@ -1674,6 +1973,7 @@ async function handleParentalCheckApi(req, res) {
  * novo no config.json, valendo para todos os navegadores da maquina.
  */
 async function handleParentalPinApi(req, res) {
+  if (configBloqueado) return responderConfigBloqueado(res);
   if (pinBloqueado()) {
     res.setHeader('Retry-After', '60');
     return sendJson(res, 429, { ok: false, error: 'Muitas tentativas. Tente de novo em 1 minuto.' });
@@ -1688,15 +1988,22 @@ async function handleParentalPinApi(req, res) {
   if (!/^\d{4}$/.test(novo)) {
     return sendJson(res, 400, { ok: false, error: 'O novo PIN deve ter 4 digitos.' });
   }
-  parentalPin = novo;
+  const anteriorHash = parentalPinHash;
+  const anteriorPadrao = pinPadrao;
+  const novoHash = hashPin(novo);
+  parentalPinHash = novoHash;
+  pinPadrao = novo === '0000';
+  limparCachePin();
   limparFalhasPin();
   try {
-    saveLocalConfig({ parentalPin: novo });
+    saveLocalConfig({ parentalPinHash: novoHash });
   } catch (err) {
-    parentalPin = String(body.atual).trim();
+    parentalPinHash = anteriorHash;
+    pinPadrao = anteriorPadrao;
+    limparCachePin();
     return sendJson(res, 500, { ok: false, error: `Nao foi possivel gravar o config.json: ${describeError(err)}` });
   }
-  return sendJson(res, 200, { ok: true, padrao: novo === '0000' });
+  return sendJson(res, 200, { ok: true, padrao: pinPadrao, bloqueado: false });
 }
 
 /** Teto de corpo JSON: o maior payload legitimo sao algumas centenas de ids. */
@@ -1794,6 +2101,7 @@ async function handleEpgApi(res, query) {
       bytes: stats.bytes,
       ms: stats.ms,
       cached: stats.cached,
+      stale: Boolean(stats.stale),
     });
   } catch (err) {
     return sendJson(res, 502, { ok: false, error: describeError(err) });
@@ -1880,9 +2188,18 @@ function handleEpgNowApi(res, query) {
     : channelsOfGroup(currentPlaylist, group);
 
   const now = Date.now();
+  let idsPorCanal = epgIdCache.get(currentEpg);
+  if (!idsPorCanal) {
+    idsPorCanal = new Map();
+    epgIdCache.set(currentEpg, idsPorCanal);
+  }
   const items = [];
   for (const channel of channels) {
-    const epgId = epgIdFor(currentEpg, channel);
+    let epgId = idsPorCanal.get(channel.id);
+    if (epgId === undefined) {
+      epgId = epgIdFor(currentEpg, channel) || null;
+      idsPorCanal.set(channel.id, epgId);
+    }
     if (!epgId) continue;
     const programmes = currentEpg.byId.get(epgId) || [];
     for (const programme of programmes) {
@@ -2010,6 +2327,10 @@ async function serveStatic(req, res, rel) {
     // fetch/media igual-de-origem leva a credencial automaticamente.
     if (path.basename(filePath) === 'index.html') {
       headers['Set-Cookie'] = `${SESSION_COOKIE}=${API_TOKEN}; Path=/; SameSite=Strict; HttpOnly`;
+      // frame-ancestors so' vale em cabecalho HTTP (em <meta> o navegador
+      // ignora). O app nao deve ser embutido em iframe de terceiros.
+      headers['Content-Security-Policy'] = "frame-ancestors 'none'";
+      headers['X-Frame-Options'] = 'DENY';
     }
     res.writeHead(200, headers);
     if (req.method === 'HEAD') return res.end();
@@ -2034,6 +2355,30 @@ function servirEstatico(req, res, pathname) {
 /* roteador                                                            */
 /* ------------------------------------------------------------------ */
 
+// Metodos permitidos por rota /api/*: outro metodo numa rota existente
+// recebe 405 (com Allow) em vez de cair no handler; rota desconhecida sob
+// /api/ recebe 404 JSON (e nao o 404 de arquivo estatico).
+const API_METHODS = new Map([
+  ['/api/health', ['GET', 'HEAD']],
+  ['/api/status', ['GET', 'HEAD']],
+  ['/api/playlist', ['GET', 'HEAD']],
+  ['/api/probe', ['GET', 'HEAD']],
+  ['/api/channels', ['GET', 'HEAD']],
+  ['/api/channels/favorites', ['POST']],
+  ['/api/channels/ids', ['POST']],
+  ['/api/vod/info', ['GET', 'HEAD']],
+  ['/api/vod/covers', ['GET', 'HEAD']],
+  ['/api/parental', ['GET', 'HEAD']],
+  ['/api/parental/check', ['POST']],
+  ['/api/parental/pin', ['POST']],
+  ['/api/account', ['GET', 'HEAD']],
+  ['/api/epg', ['GET', 'HEAD']],
+  ['/api/epg/channel', ['GET', 'HEAD']],
+  ['/api/epg/now', ['GET', 'HEAD']],
+  ['/api/cache/clear', ['POST']],
+  ['/api/proxy', ['GET', 'HEAD']],
+]);
+
 const server = http.createServer(async (req, res) => {
   const url = new URL(req.url, `http://${req.headers.host || 'localhost'}`);
   const { pathname, searchParams } = url;
@@ -2046,6 +2391,14 @@ const server = http.createServer(async (req, res) => {
 
   const ehApi = pathname.startsWith('/api/');
   if (ehApi && !rotaApiPermitida(req, res)) return;
+  if (ehApi) {
+    const permitidos = API_METHODS.get(pathname);
+    if (!permitidos) return sendJson(res, 404, { ok: false, error: 'Rota nao encontrada.' });
+    if (!permitidos.includes(req.method)) {
+      res.setHeader('Allow', permitidos.join(', '));
+      return sendJson(res, 405, { ok: false, error: 'Metodo nao permitido.' });
+    }
+  }
   if (ehApi && req.method !== 'GET' && req.method !== 'HEAD') {
     const ct = String(req.headers['content-type'] || '').toLowerCase();
     if (!ct.startsWith('application/json')) {
@@ -2095,27 +2448,28 @@ const server = http.createServer(async (req, res) => {
     if (pathname === '/api/playlist') return await handlePlaylistApi(req, res, searchParams);
     if (pathname === '/api/probe') return await handleProbeApi(req, res, searchParams);
     if (pathname === '/api/channels') return handleChannelsApi(req, res, searchParams);
-    if (pathname === '/api/channels/favorites' && req.method === 'POST') return await handleChannelsByIdsApi(req, res);
-    if (pathname === '/api/channels/ids' && req.method === 'POST') return await handleChannelsByIdsApi(req, res, { historyOnly: true });
+    if (pathname === '/api/channels/favorites' || pathname === '/api/channels/ids') {
+      return await handleChannelsByIdsApi(req, res, { historyOnly: pathname === '/api/channels/ids' });
+    }
     if (pathname === '/api/vod/info') return await handleVodInfoApi(req, res, searchParams);
     if (pathname === '/api/vod/covers') return await handleVodCoversApi(req, res, searchParams);
-    if (pathname === '/api/parental' && req.method === 'GET') return handleParentalStatusApi(res);
-    if (pathname === '/api/parental/check' && req.method === 'POST') return await handleParentalCheckApi(req, res);
-    if (pathname === '/api/parental/pin' && req.method === 'POST') return await handleParentalPinApi(req, res);
+    if (pathname === '/api/parental') return handleParentalStatusApi(res);
+    if (pathname === '/api/parental/check') return await handleParentalCheckApi(req, res);
+    if (pathname === '/api/parental/pin') return await handleParentalPinApi(req, res);
     if (pathname === '/api/account') return await handleAccountApi(res, searchParams);
     if (pathname === '/api/epg') return await handleEpgApi(res, searchParams);
     if (pathname === '/api/epg/channel') return handleEpgChannelApi(res, searchParams);
     if (pathname === '/api/epg/now') return handleEpgNowApi(res, searchParams);
-    if (pathname === '/api/cache/clear' && req.method === 'POST') return await handleClearCacheApi(req, res);
+    if (pathname === '/api/cache/clear') return await handleClearCacheApi(req, res);
     if (pathname === '/api/proxy') {
       return await proxyRequest(req, res, searchParams.get('url'), { live: searchParams.get('live') === '1' });
     }
 
-    if (pathname === '/demo/epg.xml') {
+    if (DEMO_ENABLED && pathname === '/demo/epg.xml') {
       return send(res, 200, buildDemoEpg(), { 'Content-Type': 'application/xml; charset=utf-8' });
     }
 
-    if (pathname === '/demo/demo.m3u') {
+    if (DEMO_ENABLED && pathname === '/demo/demo.m3u') {
       return send(res, 200, buildDemoM3U(), {
         'Content-Type': 'audio/x-mpegurl; charset=utf-8',
       });
@@ -2132,12 +2486,16 @@ const server = http.createServer(async (req, res) => {
 /* inicializacao                                                       */
 /* ------------------------------------------------------------------ */
 
-// Um unico request problematico nao pode derrubar o player inteiro.
+// Erro nao tratado: registra e sai com codigo 1. O Electron supervisiona o
+// servidor e reinicia o processo; continuar vivo num estado inconsistente
+// (ex.: depois de um erro de bind) e' pior do que um restart limpo.
 process.on('uncaughtException', (err) => {
   console.error('[uncaughtException]', err);
+  process.exit(1);
 });
 process.on('unhandledRejection', (err) => {
   console.error('[unhandledRejection]', err);
+  process.exit(1);
 });
 
 // Erro de bind (porta ocupada, permissao negada) e o unico erro que precisa
@@ -2155,8 +2513,10 @@ server.on('error', (err) => {
 
 server.listen(PORT, HOST, () => {
   console.log(`\n  Nox Player rodando em http://${HOST}:${PORT}\n`);
-  console.log(`  Playlist de demonstracao: http://${HOST}:${PORT}/demo/demo.m3u`);
-  console.log(`  EPG de demonstracao:       http://${HOST}:${PORT}/demo/epg.xml\n`);
+  if (DEMO_ENABLED) {
+    console.log(`  Playlist de demonstracao: http://${HOST}:${PORT}/demo/demo.m3u`);
+    console.log(`  EPG de demonstracao:       http://${HOST}:${PORT}/demo/epg.xml\n`);
+  }
 });
 
 /**

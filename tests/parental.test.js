@@ -116,7 +116,9 @@ after(() => {
   if (server) server.kill();
   if (m3uServer) m3uServer.close();
   if (configFile) {
-    try { fs.unlinkSync(configFile); } catch { /* ja removido */ }
+    for (const file of [configFile, `${configFile}.bak`]) {
+      try { fs.unlinkSync(file); } catch { /* ja removido */ }
+    }
   }
 });
 
@@ -284,9 +286,16 @@ test('trocar o PIN exige o atual, grava no config e libera o novo', async () => 
   });
   assert.equal(comAntigo.status, 403);
 
-  // O PIN ficou gravado no config.json.
-  const gravado = JSON.parse(fs.readFileSync(configFile, 'utf8'));
-  assert.equal(gravado.parentalPin, '1234');
+  // O PIN novo ficou gravado no config.json como hash scrypt (nunca em texto
+  // claro), e o backup `.bak` guarda o mesmo ultimo arquivo bom.
+  const texto = fs.readFileSync(configFile, 'utf8');
+  const gravado = JSON.parse(texto);
+  assert.equal(gravado.parentalPin, undefined);
+  assert.match(gravado.parentalPinHash, /^scrypt\$16384\$8\$1\$[0-9a-f]{32}\$[0-9a-f]{64}$/);
+  assert.ok(!texto.includes('"1234"'), 'o PIN nao pode aparecer em texto claro no config');
+  const backup = JSON.parse(fs.readFileSync(`${configFile}.bak`, 'utf8'));
+  assert.equal(backup.parentalPinHash, gravado.parentalPinHash);
+  assert.equal(backup.parentalPin, undefined);
 
   // Volta ao padrao (o arquivo e' temporario, mas o servidor precisa do PIN
   // padrao de novo para os testes seguintes).

@@ -386,10 +386,31 @@ function readStored(key, fallback) {
   }
 }
 
+let avisoStorageDado = false;
+
+/**
+ * Grava um valor no localStorage.
+ *
+ * Cota cheia ou modo privado nao podem passar em silencio: o usuario perde
+ * favoritos/progresso sem entender por que. O aviso sai uma unica vez (a cada
+ * gravacao repetiria o toast durante o playback).
+ *
+ * @returns {boolean} true quando gravou
+ */
 function writeStored(key, value) {
   try {
     localStorage.setItem(key, JSON.stringify(value));
-  } catch { /* modo privado / cota cheia */ }
+    return true;
+  } catch (error) {
+    if (!avisoStorageDado) {
+      avisoStorageDado = true;
+      console.warn('[storage] nao foi possivel gravar', key, error);
+      try {
+        toast('Não foi possível salvar no armazenamento local (cota cheia ou modo privado).', 'error');
+      } catch { /* ainda no boot */ }
+    }
+    return false;
+  }
 }
 
 /** Apaga a chave do storage ("Esquecer ..."): nao deixa "null" gravado. */
@@ -539,13 +560,25 @@ function countFavoritesOfKind(kind) {
  * lista de categorias.
  */
 async function refreshFavoriteKinds() {
+  const escopo = favoritesScope;
   const ids = [...state.favorites];
-  state.favoriteKinds.clear();
+  let resposta = null;
   if (ids.length) {
     try {
-      const response = await api.favorites(ids);
-      for (const item of response.items) state.favoriteKinds.set(item.id, item.type);
-    } catch { /* sem playlist no servidor: os contadores ficam em zero */ }
+      resposta = await api.favorites(ids);
+    } catch { /* sem playlist no servidor: mantem o mapa anterior */ }
+  }
+  if (escopo !== favoritesScope) return;
+  // Troca o mapa so no fim: limpar antes zerava o badge "Favoritos" durante
+  // a rede (piscada de 0 a cada abertura). Os ids que nao vieram (adultos
+  // sem PIN, itens que sairam da playlist) simplesmente nao sao contados,
+  // porque a contagem passa por state.favorites.
+  if (!resposta) {
+    if (!ids.length) state.favoriteKinds = new Map();
+  } else {
+    const mapa = new Map();
+    for (const item of resposta.items || []) mapa.set(item.id, item.type);
+    state.favoriteKinds = mapa;
   }
   renderGroups();
 }
@@ -795,9 +828,9 @@ async function validarHistorico() {
     ...state.recent,
     ...state.progress.map((item) => item.id),
   ].filter(Boolean))];
-  state.historySafe.recent.clear();
-  state.historySafe.progress.clear();
   if (!ids.length) {
+    state.historySafe.recent.clear();
+    state.historySafe.progress.clear();
     refreshRecentCount();
     refreshContinueCount();
     const resposta = { ok: true, total: 0, items: [], excludedAdultIds: [] };
@@ -805,7 +838,11 @@ async function validarHistorico() {
     return resposta;
   }
 
+  // Sem limpar os conjuntos antes da resposta: enquanto a rede responde os
+  // contadores continuam mostrando o ultimo estado confirmado em vez de
+  // piscar 0. O resultado so e' aplicado se a playlist nao mudou no meio.
   const response = await api.channelsByIds(ids).catch(() => null);
+  if (escopo !== favoritesScope) return null;
   if (!response) {
     refreshRecentCount();
     refreshContinueCount();
@@ -2027,7 +2064,12 @@ function showView(view) {
   // A tela inicial, a de Configuracoes, a de Playlists e a de busca escondem o
   // player: o stream ficaria rodando em segundo plano, gastando a conexao do
   // provedor.
-  if (atHome || atSettings || atSearch || atPlaylists) stopPlayback();
+  if (atHome || atSettings || atSearch || atPlaylists) {
+    stopPlayback();
+    // A grade/catalogo saiu de cena: capas agendadas ou em retentativa nao
+    // precisam continuar consumindo conexoes do provedor.
+    cancelarCoversVod();
+  }
   // Voltando da tela inicial/de busca: o player de VOD em tela cheia cede
   // lugar de novo ao catalogo (o catalogo e o estado padrao das abas VOD).
   if (view === 'main') {
@@ -2828,9 +2870,9 @@ let buscaVodTerm = '';
  * servidor diz existir.
  */
 const buscaEstado = {
-  channels: { offset: 0, total: 0, done: false, loading: false, previa: false, alvo: 0, mostrados: 0, expandido: false, itens: null, exibir: 0, vistos: criarRegistroTitulos() },
-  movies: { offset: 0, total: 0, done: false, loading: false, previa: false, alvo: 0, mostrados: 0, expandido: false, itens: null, exibir: 0, vistos: criarRegistroTitulos() },
-  series: { offset: 0, total: 0, done: false, loading: false, previa: false, alvo: 0, mostrados: 0, expandido: false, itens: null, exibir: 0, vistos: criarRegistroTitulos() },
+  channels: { offset: 0, total: 0, done: false, loading: false, previa: false, alvo: 0, mostrados: 0, expandido: false, itens: null, exibir: 0, erro: null, vistos: criarRegistroTitulos() },
+  movies: { offset: 0, total: 0, done: false, loading: false, previa: false, alvo: 0, mostrados: 0, expandido: false, itens: null, exibir: 0, erro: null, vistos: criarRegistroTitulos() },
+  series: { offset: 0, total: 0, done: false, loading: false, previa: false, alvo: 0, mostrados: 0, expandido: false, itens: null, exibir: 0, erro: null, vistos: criarRegistroTitulos() },
 };
 
 /** Os tipos da busca: a chave do estado e o tipo que a API espera. */
@@ -3075,6 +3117,14 @@ async function carregarBusca(chave, tipo, generation) {
       // Chegou ao alvo: para aqui e deixa o resto para o "Ver todos".
       if (st.mostrados >= st.alvo) break;
     }
+  } catch (error) {
+    // Falha de um tipo nao pode derrubar os outros dois (o Promise.all
+    // esconderia as tres secoes). O erro fica guardado no tipo e o resumo
+    // da busca decide o que mostrar.
+    if (generation === vodSearchGeneration) {
+      st.erro = error || new Error('Falha ao buscar.');
+      st.done = true;
+    }
   } finally {
     st.loading = false;
     // Os tres tipos (canais, filmes, series) carregam em paralelo: o aviso
@@ -3183,6 +3233,7 @@ async function runVodSearch(query) {
     st.expandido = false;
     st.itens = null;
     st.exibir = 0;
+    st.erro = null;
     st.vistos.limpa();
   }
   limparResultadosDaBusca();
@@ -3200,6 +3251,27 @@ async function runVodSearch(query) {
   try {
     await Promise.all(TIPOS_BUSCA.map(([chave, tipo]) => carregarBusca(chave, tipo, generation)));
     if (generation !== vodSearchGeneration) return;
+    const falhas = TIPOS_BUSCA.map(([chave]) => buscaEstado[chave].erro).filter(Boolean);
+    if (falhas.length) {
+      const desenhados = els.vodChannels.children.length
+        + els.vodMovies.children.length
+        + els.vodSeries.children.length;
+      if (!desenhados) {
+        els.vodChannelsSection.hidden = true;
+        els.vodMoviesSection.hidden = true;
+        els.vodSeriesSection.hidden = true;
+        els.vodEmpty.hidden = false;
+        els.vodEmpty.textContent = falhas[0].status === 409
+          ? 'Nenhuma playlist carregada no servidor — carregue-a em Playlists.'
+          : (falhas[0].message || 'Não foi possível buscar agora. Tente de novo.');
+        return;
+      }
+      // Alguns tipos vieram: as secoes carregadas continuam visiveis e so o
+      // aviso de falha parcial aparece.
+      atualizarEstadoDaBusca();
+      toast('Não foi possível carregar parte dos resultados. Tente de novo.', 'error');
+      return;
+    }
     atualizarEstadoDaBusca();
   } catch (error) {
     if (generation !== vodSearchGeneration) return;
@@ -3389,15 +3461,27 @@ function renderSettings() {
 async function atualizaInfoParental() {
   try {
     const info = await api.parental();
+    const bloqueado = info.bloqueado === true;
     if (els.parentalInfo) {
-      els.parentalInfo.textContent = info.padrao
-        ? 'PIN padrão (0000) — troque abaixo'
-        : 'PIN personalizado';
+      els.parentalInfo.textContent = bloqueado
+        ? (info.error || 'Controle dos pais bloqueado: config.json inválido.')
+        : info.padrao
+          ? 'PIN padrão (0000) — troque abaixo'
+          : 'PIN personalizado';
     }
     // No campo "PIN atual" o placeholder diz qual PIN o servidor espera:
     // enquanto for o padrao, ele e' 0000; depois da troca o valor so existe
     // na mao de quem trocou, entao a dica muda de texto.
-    els.pinAtual.placeholder = info.padrao ? 'Padrão (0000)' : 'PIN atual';
+    els.pinAtual.placeholder = bloqueado
+      ? 'Bloqueado'
+      : (info.padrao ? 'Padrão (0000)' : 'PIN atual');
+    // Config invalido: o servidor recusa qualquer PIN (423). O formulario
+    // fica desabilitado ate o arquivo ser corrigido, em vez de deixar o
+    // usuario tentar trocas que sempre falham.
+    for (const campo of els.parentalForm.querySelectorAll('input, button')) {
+      campo.disabled = bloqueado;
+    }
+    els.parentalForm.classList.toggle('bloqueado', bloqueado);
   } catch {
     if (els.parentalInfo) els.parentalInfo.textContent = 'PIN das categorias adultas';
   }
@@ -3647,7 +3731,7 @@ function abrirCategorias(kind) {
   }
 
   atualizaBotaoTodos();
-  els.catsModal.hidden = false;
+  abrirModal(els.catsModal);
   // Teclado: o foco ja' entra na lista (ou no confirmar, sem categorias).
   const primeira = els.catsList.querySelector('input[type="checkbox"]');
   if (primeira) primeira.focus();
@@ -3657,8 +3741,8 @@ function abrirCategorias(kind) {
 /** Fecha o dialogo sem gravar nada. */
 function fecharCategorias() {
   catsSelecao = null;
-  els.catsModal.hidden = true;
   els.catsList.innerHTML = '';
+  fecharModal(els.catsModal);
 }
 
 /**
@@ -3742,9 +3826,14 @@ els.catsModal.addEventListener('click', (event) => {
   if (event.target === els.catsModal) fecharCategorias();
 });
 els.catsModal.addEventListener('keydown', (event) => {
-  if (event.key !== 'Escape') return;
-  event.preventDefault();
-  fecharCategorias();
+  if (event.key === 'Escape') {
+    event.preventDefault();
+    // Sem isto o Esc tambem chegaria ao atalho global (fecharia a tela de tras).
+    event.stopPropagation();
+    fecharCategorias();
+    return;
+  }
+  prenderTabNoModal(els.catsModal, event);
 });
 
 // Classificacao das categorias de Canais (padrao do provedor, A-Z ou Z-A).
@@ -3762,6 +3851,69 @@ if (els.ordemCanais) {
 /* ------------------------------------------------------------------ */
 
 let pinDialog = null; // { promise, resolver }
+
+/**
+ * Abre um dialogo modal: guarda o foco anterior e torna o fundo inerte
+ * (os controles de tras saem da ordem de tabulacao e do leitor de tela).
+ */
+function abrirModal(modal) {
+  if (!modal) return;
+  modal._focoAnterior = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+  modal.hidden = false;
+  sincronizarInertDosModais();
+}
+
+/** Fecha o dialogo, libera o fundo e devolve o foco ao elemento anterior. */
+function fecharModal(modal) {
+  if (!modal) return;
+  modal.hidden = true;
+  sincronizarInertDosModais();
+  const anterior = modal._focoAnterior;
+  modal._focoAnterior = null;
+  if (anterior && document.contains(anterior) && typeof anterior.focus === 'function') {
+    try { anterior.focus(); } catch { /* elemento sumiu */ }
+  }
+}
+
+/** O `.app` fica inerte enquanto qualquer dialogo modal estiver aberto. */
+function sincronizarInertDosModais() {
+  const aberto = Boolean(els.pinModal && !els.pinModal.hidden)
+    || Boolean(els.catsModal && !els.catsModal.hidden);
+  const app = document.querySelector('.app');
+  if (app) app.inert = aberto;
+}
+
+/**
+ * Prende a tecla Tab dentro do cartao do dialogo.
+ *
+ * Sem isto o foco escapa para a barra do app (que continua focavel por tras do
+ * fundo escurecido) e o aria-modal="true" promete o que nao entrega.
+ */
+function prenderTabNoModal(modal, event) {
+  if (!modal || event.key !== 'Tab') return;
+  const focaveis = [...modal.querySelectorAll(
+    'button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), a[href], [tabindex]:not([tabindex="-1"])',
+  )].filter((el) => !el.hidden && el.getClientRects().length > 0);
+  if (!focaveis.length) {
+    event.preventDefault();
+    return;
+  }
+  const primeiro = focaveis[0];
+  const ultimo = focaveis[focaveis.length - 1];
+  const ativo = document.activeElement;
+  if (!modal.contains(ativo)) {
+    event.preventDefault();
+    primeiro.focus();
+    return;
+  }
+  if (event.shiftKey && ativo === primeiro) {
+    event.preventDefault();
+    ultimo.focus();
+  } else if (!event.shiftKey && ativo === ultimo) {
+    event.preventDefault();
+    primeiro.focus();
+  }
+}
 
 /* Textos do dialogo do PIN: o acesso a uma categoria adulta. */
 const PIN_TEXTO_PADRAO = {
@@ -3787,7 +3939,7 @@ function pedirPin(texto = PIN_TEXTO_PADRAO) {
   els.pinConfirm.textContent = texto.botao;
   els.pinInput.value = '';
   els.pinError.hidden = true;
-  els.pinModal.hidden = false;
+  abrirModal(els.pinModal);
   els.pinInput.focus();
   return promise;
 }
@@ -3797,8 +3949,8 @@ function fecharDialogoPin(resultado) {
   if (!pinDialog) return;
   const { resolver } = pinDialog;
   pinDialog = null;
-  els.pinModal.hidden = true;
   els.pinInput.value = '';
+  fecharModal(els.pinModal);
   resolver(resultado);
 }
 
@@ -3813,20 +3965,41 @@ async function confirmarPin() {
   try {
     await api.parentalCheck(pin);
   } catch (error) {
+    // O dialogo pode ter sido fechado (Esc/cancelar) durante a espera.
+    if (!pinDialog) return;
     els.pinError.textContent = error.message || 'PIN incorreto.';
     els.pinError.hidden = false;
     els.pinInput.select();
     return;
   }
+  if (!pinDialog) return;
   // O PIN fica so na memoria desta aba: recarregar a pagina tranca tudo.
   api.setParentalPin(pin);
-  const aviso = pinDialog ? pinDialog.texto.aviso : PIN_TEXTO_PADRAO.aviso;
+  const aviso = pinDialog.texto.aviso;
   fecharDialogoPin(true);
   if (aviso) toast(aviso);
+  // O PIN libera os favoritos adultos: os badges precisam ser recalculados
+  // (a lista de favoritos marca o tipo pelo servidor).
+  refreshFavoriteKinds().then(() => {
+    if (state.favoritesOnly) loadChannels({ reset: true });
+  }).catch(() => {});
 }
 
 els.pinConfirm.addEventListener('click', () => { confirmarPin(); });
 els.pinCancel.addEventListener('click', () => fecharDialogoPin(false));
+els.pinModal.addEventListener('click', (event) => {
+  // Clique no fundo escurecido cancela, como no dialogo de categorias.
+  if (event.target === els.pinModal) fecharDialogoPin(false);
+});
+els.pinModal.addEventListener('keydown', (event) => {
+  if (event.key === 'Escape') {
+    event.preventDefault();
+    event.stopPropagation();
+    fecharDialogoPin(false);
+    return;
+  }
+  prenderTabNoModal(els.pinModal, event);
+});
 els.pinInput.addEventListener('keydown', (event) => {
   if (event.key !== 'Enter') return;
   event.preventDefault();
@@ -4738,6 +4911,9 @@ async function loadChannels({ reset = false } = {}) {
     if (els.channels) els.channels.scrollTop = 0;
     els.empty.hidden = true;
     catalogoBuscaVistos.limpa();
+    // Capas agendadas/em retentativa da categoria anterior nao podem
+    // continuar pedindo ao provedor nem aplicar a cartoes que sairam da tela.
+    cancelarCoversVod();
     // Nao apagar a grade aqui: ao trocar de categoria rapidamente a resposta
     // nova pode demorar, e o painel ficava em branco ate' ela chegar. Os
     // cartoes da categoria anterior permanecem ate' os novos chegarem (ou ate'
@@ -6210,9 +6386,36 @@ els.vdWatch.addEventListener('click', () => {
   }
   playChannel(seriesId ? { ...canal, seriesId } : canal);
 });
+/**
+ * Valida a URL do trailer antes de abrir fora do app.
+ *
+ * O link vem da API do provedor; so' aceitamos http(s) de hosts do YouTube
+ * (os unicos que o botao "Trailer" promete abrir). Um esquema `javascript:`
+ * ou um host arbitrario nunca chega ao navegador.
+ *
+ * @param {string} valor URL devolvida pela API
+ * @returns {string} URL segura ou '' se nao for valida
+ */
+function urlDoTrailer(valor) {
+  try {
+    const url = new URL(String(valor || '').trim());
+    if (url.protocol !== 'https:' && url.protocol !== 'http:') return '';
+    const host = url.hostname.toLowerCase().replace(/^www\./, '');
+    const youtube = host === 'youtube.com'
+      || host === 'youtu.be'
+      || host === 'youtube-nocookie.com'
+      || host === 'm.youtube.com'
+      || host.endsWith('.youtube.com');
+    return youtube ? url.href : '';
+  } catch {
+    return '';
+  }
+}
+
 els.vdTrailer.addEventListener('click', () => {
   const dados = state.vodDetail.dados;
-  if (dados && dados.trailer) window.open(dados.trailer, '_blank', 'noopener');
+  const trailer = dados ? urlDoTrailer(dados.trailer) : '';
+  if (trailer) window.open(trailer, '_blank', 'noopener');
 });
 els.vdFav.addEventListener('click', () => {
   const detalhe = state.vodDetail;
@@ -6802,46 +7005,50 @@ splashTimeout = setTimeout(() => esconderSplash(true), 90_000);
 })();
 
 // Hook de debug/automacao (util para diagnostico e testes).
-window.iptv = {
-  player,
-  state,
-  playChannel,
-  loadChannels,
-  loadPlaylist,
-  loadEpg,
-  setKind,
-  showView,
-  enterApp,
-  openVodDetail,
-  closeVodDetail,
-  updateAccountInfo,
-  // Playlists (varios provedores M3U).
-  renderPlaylists,
-  openPlaylistsView,
-  usarPlaylist,
-  salvarPlaylist,
-  removerPlaylist,
-  // Controle dos pais.
-  pedirPin,
-  // Progresso do VOD ("Continue Assistindo").
-  bindProgressEvents,
-  rememberProgress,
-  forgetProgress,
-  findProgress,
-  // Listas do app (Visto Recentemente / Continue Assistindo).
-  apagarHistorico,
-  contaListasGuardadas,
-  renderGroups,
-  // Categorias ocultas e classificacao (Configuracoes).
-  readHiddenCategories,
-  writeHiddenCategories,
-  visibleCategories,
-  channelSortOrder,
-  // Tela inicial (o catalogo de coluna).
-  renderHome,
-  ajustarTamanhoFaixasHome,
-  // Chamada pelo processo principal quando a versao chega (a pagina pode ja'
-  // ter chamado renderHome antes). Sem ela o numero so' apareceria na
-  // proxima entrada na tela inicial.
-  renderVersao,
-};
+// Hook de diagnostico/automacao. O objeto completo so' e' publicado com
+// `?debug=1` na URL (diagnostico local); o Electron usa apenas renderVersao
+// para atualizar o numero da versao na tela inicial.
+const iptvPublico = { renderVersao };
+if (new URLSearchParams(window.location.search).has('debug')) {
+  Object.assign(iptvPublico, {
+    player,
+    state,
+    playChannel,
+    loadChannels,
+    loadPlaylist,
+    loadEpg,
+    setKind,
+    showView,
+    enterApp,
+    openVodDetail,
+    closeVodDetail,
+    updateAccountInfo,
+    // Playlists (varios provedores M3U).
+    renderPlaylists,
+    openPlaylistsView,
+    usarPlaylist,
+    salvarPlaylist,
+    removerPlaylist,
+    // Controle dos pais.
+    pedirPin,
+    // Progresso do VOD ("Continue Assistindo").
+    bindProgressEvents,
+    rememberProgress,
+    forgetProgress,
+    findProgress,
+    // Listas do app (Visto Recentemente / Continue Assistindo).
+    apagarHistorico,
+    contaListasGuardadas,
+    renderGroups,
+    // Categorias ocultas e classificacao (Configuracoes).
+    readHiddenCategories,
+    writeHiddenCategories,
+    visibleCategories,
+    channelSortOrder,
+    // Tela inicial (o catalogo de coluna).
+    renderHome,
+    ajustarTamanhoFaixasHome,
+    renderVersao,
+  });
+}
+window.iptv = iptvPublico;

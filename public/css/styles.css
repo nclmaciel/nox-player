@@ -52,6 +52,13 @@ p { margin: 0; }
   overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0;
 }
 
+/* Foco de teclado visivel em qualquer controle (o mouse nao ganha contorno).
+   Componentes com regra propria mais abaixo refinam o offset/cor. */
+:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+}
+
 .muted { color: var(--muted); font-size: 12.5px; }
 
 .app {
@@ -804,6 +811,7 @@ a.btn {
   flex-wrap: wrap;
 }
 .parental-form .field { flex: 1 1 150px; }
+.parental-form.bloqueado { opacity: 0.6; cursor: not-allowed; }
 
 /* Dialogo do PIN: aparece por cima da tela quando a categoria pede a chave. */
 .modal {
@@ -844,6 +852,7 @@ a.btn {
   outline: none;
 }
 .modal-card input:focus { border-color: var(--accent-line); }
+.modal-card input:not([type="checkbox"]):focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 1px; }
 .pin-error {
   margin: -4px 0 0;
   font-size: 12.5px;

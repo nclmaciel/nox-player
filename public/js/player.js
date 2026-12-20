@@ -204,17 +204,21 @@ export class StreamPlayer {
     });
     this.hls = hls;
 
-    // Rede de seguranca: quando a URL do canal nao tinha extensao, o hls.js
-    // pode ficar esperando um manifesto que nunca vem — o provedor entregou
-    // MPEG-TS e o hls.js naoclaims erro nenhum (ele apenas nao parseia).
-    // Se o manifesto nao carregar em 12s, a carga e' refeita com o MPEG-TS.
+    // Rede de seguranca (ultimo recurso): quando a URL do canal nao tinha
+    // extensao, o provedor pode ter entregue MPEG-TS e o hls.js nao reclamar
+    // erro nenhum (apenas nao parseia). O veredito normal vem dos eventos do
+    // proprio hls.js (manifestParsingError/LoadTimeOut -> MPEG-TS, abaixo) e
+    // do `manifestLoadingTimeOut` de 25s. O timer so' dispara se, passado
+    // esse tempo e mais uma folga, o manifesto ainda nao tiver sido
+    // reconhecido como HLS — assim um HLS lento e' legivel nao e' trocado
+    // por MPEG-TS antes do veredito do hls.js.
     if (this.tipoDesconhecido) {
       this.manifestTimer = setTimeout(() => {
         if (this.hls !== hls || this.kind !== 'hls') return;
         this.hooks.onStatus?.('A fonte nao parece um manifesto HLS: tentando MPEG-TS...');
         const canal = this.currentChannel;
         if (canal) this.load(canal, 'mpegts');
-      }, 12000);
+      }, 30000);
     }
 
     hls.on(Hls.Events.MANIFEST_PARSED, (_event, _data) => {

@@ -1,5 +1,6 @@
 # Credenciais do provedor (playlist/EPG padrao) - nao versionar.
 config.json
+config.json.bak
 
 # Cache em disco das playlists (a M3U bruta): e' grande e se reconstrói.
 .cache/

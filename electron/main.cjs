@@ -28,6 +28,7 @@ const http = require('node:http');
 const path = require('node:path');
 const fs = require('node:fs');
 const { spawn } = require('node:child_process');
+const { anexarLog, criarColetorLog, escolherPortaLivre } = require('./helpers.cjs');
 
 /**
  * Nome da pasta de dados do app: %APPDATA%\nox-player.
@@ -103,10 +104,21 @@ try {
 // software). Se o flicker na janela voltar em outra maquina, reativar:
 // app.disableHardwareAcceleration();
 
-const PORT = Number(process.env.PORT || 4300);
+const PORTA_PADRAO = 4300;
+const PORTA_TENTATIVAS = 10;
+const PORTA_EXPLICITA = Number(process.env.PORT) || 0;
 const HOST = process.env.HOST || '127.0.0.1';
-const BASE = `http://${HOST}:${PORT}`;
-const HEALTH = `${BASE}/api/health`;
+let porta = PORTA_EXPLICITA || PORTA_PADRAO;
+/** Se a porta ja foi decidida (explicita ou primeira sonda de porta livre). */
+let portaResolvida = Boolean(PORTA_EXPLICITA);
+
+function baseUrl() {
+  return `http://${HOST}:${porta}`;
+}
+
+function healthUrl() {
+  return `${baseUrl()}/api/health`;
+}
 /** Tempo maximo de espera pelo servidor antes de desistir. */
 const STARTUP_TIMEOUT_MS = 60_000;
 /** Ultimas linhas de log guardadas para o dialogo de erro. */
@@ -123,6 +135,8 @@ let encerrando = false;
 let tentativasRespawn = 0;
 /** Ultimas linhas de saida do servidor (para o dialogo de erro). */
 const logTail = [];
+/** Coletor do log do servidor em execucao (para dar flush antes de trocar). */
+let logColetor = null;
 
 /**
  * Abre escondido na bandeja?
@@ -177,7 +191,7 @@ function waitForServer(timeoutMs = STARTUP_TIMEOUT_MS) {
   const deadline = Date.now() + timeoutMs;
   return new Promise((resolve, reject) => {
     const attempt = () => {
-      const request = http.get(HEALTH, (response) => {
+      const request = http.get(healthUrl(), (response) => {
         response.resume();
         if (response.statusCode === 200 || response.statusCode === 401) resolve();
         else retry();
@@ -190,7 +204,7 @@ function waitForServer(timeoutMs = STARTUP_TIMEOUT_MS) {
     };
     const retry = () => {
       if (Date.now() > deadline) {
-        reject(new Error(`O servidor local nao respondeu em ${BASE}.`));
+        reject(new Error(`O servidor local nao respondeu em ${baseUrl()}.`));
         return;
       }
       setTimeout(attempt, 350);
@@ -208,39 +222,54 @@ function waitForServer(timeoutMs = STARTUP_TIMEOUT_MS) {
  *
  * @returns {Promise<void>}
  */
-function startServer() {
+async function startServer() {
   const root = playerRoot();
   const entry = path.join(root, 'server.js');
   if (!fs.existsSync(entry)) {
-    return Promise.reject(new Error(`Nao encontrei o servidor em ${entry}.`));
+    throw new Error(`Nao encontrei o servidor em ${entry}.`);
+  }
+
+  if (!portaResolvida) {
+    // 4300 costuma estar ocupada por outro programa (ou pela instancia
+    // anterior ainda soltando o socket): sonda 4300..4309 antes de subir.
+    porta = await escolherPortaLivre(HOST, PORTA_PADRAO, PORTA_TENTATIVAS);
+    portaResolvida = true;
   }
 
   fs.mkdirSync(userFile('cache'), { recursive: true });
 
+  const env = {
+    ...process.env,
+    // O binario do Electron vira um Node comum: nao ha outra dependencia.
+    ELECTRON_RUN_AS_NODE: '1',
+    PORT: String(porta),
+    HOST,
+    NOX_CACHE_DIR: userFile('cache'),
+    NOX_CONFIG: userFile('config.json'),
+  };
+  // No app instalado o provedor e' o do usuario; a playlist de demonstracao
+  // nao precisa ficar exposta.
+  if (app.isPackaged) env.NOX_DEMO = '0';
+
   server = spawn(process.execPath, [entry], {
     cwd: root,
-    env: {
-      ...process.env,
-      // O binario do Electron vira um Node comum: nao ha outra dependencia.
-      ELECTRON_RUN_AS_NODE: '1',
-      PORT: String(PORT),
-      HOST,
-      NOX_CACHE_DIR: userFile('cache'),
-      NOX_CONFIG: userFile('config.json'),
-    },
+    env,
     stdio: ['ignore', 'pipe', 'pipe'],
   });
 
-  server.stdout.on('data', (chunk) => keepLog(chunk, 'out'));
-  server.stderr.on('data', (chunk) => keepLog(chunk, 'err'));
-
-  // Copia completa da saida, para diagnosticar problema na maquina do
-  // usuario (a porta 4300 costuma ser o motivo).
-  try {
-    const log = fs.createWriteStream(userFile('server.log'), { flags: 'a' });
-    server.stdout.pipe(log);
-    server.stderr.pipe(log);
-  } catch { /* sem permissao para gravar o log: o app segue sem ele */ }
+  // O log do filho (stdout+stderr) e' redigido antes de ir para o arquivo e
+  // rotaciona ao passar de ~5 MB. O coletor tambem guarda as ultimas linhas
+  // na memoria para o dialogo de erro.
+  const coletor = criarColetorLog(userFile('server.log'));
+  logColetor = coletor;
+  server.stdout.on('data', (chunk) => {
+    keepLog(chunk, 'out');
+    coletor.write(chunk);
+  });
+  server.stderr.on('data', (chunk) => {
+    keepLog(chunk, 'err');
+    coletor.write(chunk);
+  });
 
   let settled = false;
   return new Promise((resolve, reject) => {
@@ -253,6 +282,8 @@ function startServer() {
 
     server.on('error', (err) => done(new Error(`Falha ao iniciar o servidor: ${err.message}`)));
     server.on('exit', (code) => {
+      coletor.end();
+      if (logColetor === coletor) logColetor = null;
       // Queda DURANTE o boot: e' falha de start (porta ocupada, EADDRINUSE).
       // Queda DEPOIS: o parser pode ter estourado a memoria do servidor, ou
       // o processo foi morto por algo externo. Nesse caso o app precisa
@@ -289,9 +320,8 @@ function tratarQuedaServidor(codigo) {
   keepLog(Buffer.from(linha), 'err');
   // Tambem no arquivo: e' o log que o usuario ve quando algo da errado, e uma
   // queda do servidor e' justamente o caso de precisar deixar rastro la'.
-  try {
-    fs.appendFileSync(userFile('server.log'), `\n${linha}`);
-  } catch { /* sem permissao: o log em memoria ainda fica para o dialogo */ }
+  // O helper redige credenciais e rotaciona o arquivo.
+  anexarLog(userFile('server.log'), `\n${linha}`);
 
   // Respawn automatico: o servidor e um processo Node simples, subir de novo
   // custa poucos segundos e devolve o app sem o usuario fazer nada.
@@ -332,6 +362,10 @@ async function recolocarServidor() {
 function stopServer() {
   // Encerramento de proposito: o respawn nao deve reagir a esta saida.
   encerrando = true;
+  if (logColetor) {
+    logColetor.end();
+    logColetor = null;
+  }
   if (server && server.exitCode === null && !server.killed) {
     try {
       server.kill();
@@ -360,6 +394,25 @@ function windowIcon() {
 }
 
 function buildMenu() {
+  const ver = [
+    { label: 'Recarregar', accelerator: 'F5', click: () => mainWindow && mainWindow.reload() },
+    { label: 'Minimizar para a bandeja', click: () => hideWindow() },
+  ];
+  // DevTools so' em desenvolvimento: no app empacotado o menu/atalho F12
+  // some e o webPreferences tambem desliga o DevTools.
+  if (!app.isPackaged) {
+    ver.push({
+      label: 'Ferramentas do desenvolvedor',
+      accelerator: 'F12',
+      click: () => mainWindow && mainWindow.webContents.toggleDevTools(),
+    });
+  }
+  ver.push(
+    { type: 'separator' },
+    { role: 'zoomIn' },
+    { role: 'zoomOut' },
+    { role: 'resetZoom' },
+  );
   const template = [
     {
       label: 'Arquivo',
@@ -369,19 +422,7 @@ function buildMenu() {
     },
     {
       label: 'Ver',
-      submenu: [
-        { label: 'Recarregar', accelerator: 'F5', click: () => mainWindow && mainWindow.reload() },
-        { label: 'Minimizar para a bandeja', click: () => hideWindow() },
-        {
-          label: 'Ferramentas do desenvolvedor',
-          accelerator: 'F12',
-          click: () => mainWindow && mainWindow.webContents.toggleDevTools(),
-        },
-        { type: 'separator' },
-        { role: 'zoomIn' },
-        { role: 'zoomOut' },
-        { role: 'resetZoom' },
-      ],
+      submenu: ver,
     },
   ];
   Menu.setApplicationMenu(Menu.buildFromTemplate(template));
@@ -463,9 +504,7 @@ function sair() {
  */
 function logAutoUpdate(nivel, mensagem) {
   const linha = `[auto-update:${nivel}] ${String(mensagem).replace(/\n+/g, ' ')}\n`;
-  try {
-    fs.appendFileSync(userFile('server.log'), linha);
-  } catch { /* sem permissao: seguir sem log */ }
+  anexarLog(userFile('server.log'), linha);
   if (nivel === 'error') console.error(linha.trim());
 }
 
@@ -552,13 +591,15 @@ mainWindow = new BrowserWindow({
       webSecurity: true,
       allowRunningInsecureContent: false,
       sandbox: true,
+      // Inspecao do renderer fica para o modo de desenvolvimento.
+      devTools: !app.isPackaged,
       // Player de video nao pode pausar quando a janela perde o foco.
       backgroundThrottling: false,
     },
   });
 
   mainWindow.setMenuBarVisibility(false);
-  mainWindow.loadURL(BASE);
+  mainWindow.loadURL(baseUrl());
 
   // Avisa a pagina que ela vive dentro de uma janela com a barra de titulo
   // escondida: o CSS abre o espaco dos botoes (para nao cobrirem o cabecalho)
@@ -583,7 +624,7 @@ mainWindow = new BrowserWindow({
   // A janela so navega para a propria origem do app (o servidor local).
   // Qualquer outra navegacao (link numa pagina de erro, redirecionamento
   // inesperado do provedor via EPG, etc.) e cancelada.
-  const origemDoApp = new URL(BASE).origin;
+  const origemDoApp = new URL(baseUrl()).origin;
   mainWindow.webContents.on('will-navigate', (event, url) => {
     try {
       if (new URL(url).origin !== origemDoApp) event.preventDefault();

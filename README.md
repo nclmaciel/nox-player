@@ -8,7 +8,7 @@ servidor nosso.
 ```
 npm install          # uma vez
 npm run desktop      # abre o app
-npm test             # 145 testes (node:test, sem framework)
+npm test             # 173 testes (node:test, sem framework)
 npm run desktop:dist # gera o instalador em dist-electron/
 ```
 
@@ -32,6 +32,7 @@ a diferença é **quem faz a requisição**.
 
 ```
 electron/main.cjs   casca: sobe o servidor como processo filho e abre a janela
+electron/helpers.cjs porta livre, rotação e redação do server.log (testável)
 server.js           Node: baixa a playlist/EPG, indexa, expõe /api/* e faz o
                     proxy dos streams (CORS, Range, reconexão de MPEG-TS)
 lib/                parser de M3U, categorias Xtream, VOD, EPG (XMLTV), proxy
@@ -39,11 +40,13 @@ public/             a interface (index.html, css/, js/, img/, vendor/)
 tests/              node:test
 ```
 
-- O servidor escuta em `127.0.0.1:4300` — só na máquina de quem assine.
+- O servidor escuta em `127.0.0.1:4300` (se a 4300 estiver ocupada, tenta
+  4301..4309; `PORT` fixa outra porta) — só na máquina de quem assina.
 - O binário do Electron também roda como Node (`ELECTRON_RUN_AS_NODE`), então
   quem instala **não precisa ter o Node**.
 - Cache e PIN ficam em `%APPDATA%\nox-player\` (`cache/`, `config.json`,
-  `server.log`), nunca na pasta de instalação.
+  `server.log`), nunca na pasta de instalação. O `server.log` rotaciona ao
+  passar de 5 MB e mascara usuário/senha de URLs antes de gravar.
 - Quem vem de uma versão antiga: até a 1.2.3 a pasta se chamava
   `%APPDATA%\iptv-player\` (o nome vinha do `package.json`). A primeira
   execução desta versão copia a pasta inteira para o nome novo — PIN, cache,
@@ -65,8 +68,14 @@ http://127.0.0.1:4300/demo/demo.m3u
 http://127.0.0.1:4300/demo/epg.xml
 ```
 
+A demo fica desligada no app instalado (`NOX_DEMO=0`); em `npm start` e
+`npm run desktop` ela continua disponível.
+
 **Controle dos pais:** as categorias adultas ficam trancadas. O PIN (4 dígitos)
-é gravado pelo app em `%APPDATA%\nox-player\config.json`; o padrão é `0000`.
+é guardado como hash scrypt (com sal) em `%APPDATA%\nox-player\config.json`;
+o padrão é `0000`. Se o `config.json` e o backup `.bak` estiverem corrompidos,
+o controle dos pais bloqueia tudo (fail-closed) até o arquivo ser corrigido ou
+removido.
 
 ### Bandeja do sistema
 
@@ -86,8 +95,9 @@ npm run desktop -- --tray     # ou NOX_START_HIDDEN=1
 
 | Variável | Efeito |
 |---|---|
-| `PORT` | porta do servidor local (padrão `4300`) |
+| `PORT` | porta do servidor local (padrão: primeira livre entre `4300` e `4309`; define para forçar uma porta) |
 | `HOST` | interface de escuta (padrão `127.0.0.1`) |
+| `NOX_DEMO` | `0` desliga a playlist/EPG de demonstração (automático no app instalado) |
 | `NOX_CACHE_DIR` | onde ficam as playlists baixadas (padrão `.cache/`) |
 | `NOX_CONFIG` | caminho do `config.json` |
 | `NOX_TOKEN` | token de sessão da API local (gerado sozinho no primeiro uso, salvo no `config.json`) |
@@ -132,12 +142,22 @@ Confere a árvore limpa, roda os testes, cria/envia a tag e publica. O token do
 GitHub vem do Git Credential Manager — o mesmo do `git push` — e não é salvo em
 lugar nenhum.
 
-**Assinatura de código.** Hoje as builds saem sem assinatura e o Windows mostra
-o aviso do SmartScreen ("executar assim mesmo"). Para assinar, adicione um
-certificado como o secret `CSC_LINK` (o `.pfx`/`.p12` em base64) e
+**Assinatura de código e aviso do SmartScreen.** Hoje as builds saem sem
+certificado de assinatura, então o Windows pode exibir "O Windows protegeu o
+seu PC" / editor desconhecido. É esperado: clique em **Mais informações →
+Executar assim mesmo**. Para conferir a integridade do instalador baixado,
+calcule o SHA-256 no PowerShell e compare com o hash divulgado junto da
+release (o `latest.yml` da release também traz o sha512 usado pelo auto-update):
+
+```powershell
+Get-FileHash .\Nox-Player-Setup.exe -Algorithm SHA256
+```
+
+Se um dia houver certificado, adicione `CSC_LINK` (o `.pfx`/`.p12` em base64) e
 `CSC_KEY_PASSWORD` com a senha dele nos secrets do repositório; o
-`electron-builder` passa a assinar automaticamente. Sem certificado, prefira
-sempre a release via CI (build limpo e reproduzível) em vez de builds manuais.
+`electron-builder` passa a assinar automaticamente, sem mudar o código. Sem
+certificado, prefira sempre a release via CI (build limpo e reproduzível) em
+vez de builds manuais.
 
 **Limite que o app não resolve:** a maioria dos painéis libera **1 conexão
 simultânea por conta** (`max_connections`). Cada pessoa precisa da **própria**
@@ -148,13 +168,14 @@ provedor.
 
 ## Quando algo não abre
 
-1. Olhe `%APPDATA%\nox-player\server.log` — quase sempre é a **porta 4300
-   ocupada** (feche o outro processo ou use `PORT=4301`).
-2. `npm test` precisa estar verde: são 150 testes do servidor, do parser e do
-   player.
+1. Olhe `%APPDATA%\nox-player\server.log` — se o servidor não subiu, o motivo
+   está ali (as mensagens mascaram credenciais de URL). A porta padrão é a
+   primeira livre entre `4300` e `4309`; `PORT=4301` força uma específica.
+2. `npm test` precisa estar verde: são 173 testes do servidor, do parser, do
+   player e dos utilitários do Electron.
 3. Provedor fora do ar: o carregamento falha com o motivo do erro e o app
-   continua utilizável (o catálogo fica vazio até a conexão voltar). A playlist
-   e o EPG **não** ficam guardados em disco: cada abertura busca a lista atual
-   do provedor.
+   continua utilizável. A playlist e o EPG baixados ficam em cache no disco
+   (com checksum); se o provedor estiver indisponível, o app reaproveita o
+   cache válido do dia e avisa que os dados podem estar desatualizados.
 4. Se o servidor do app cair depois de iniciado, o Electron o recoloca no ar
    sozinho e recarrega a janela; se não conseguir, mostra o caminho do log.

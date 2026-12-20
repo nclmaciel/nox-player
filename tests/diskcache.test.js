@@ -157,6 +157,81 @@ test('remover o cache de uma playlist apaga so o dela', async () => {
   assert.equal(await removeCache('playlist', URL_PL), false);
 });
 
+test('cache com conteudo alterado e checksum invalido e apagado', async () => {
+  const url = 'http://checksum.example.com/get.php?username=a&password=b';
+  const m3u = '#EXTM3U\n#EXTINF:-1,Canal\nhttps://cdn.example.com/live/1.ts\n';
+  await savePlaylistCache(url, { m3u });
+  const dir = path.join(CACHE_DIR, 'playlist');
+  const key = fileKey(url);
+  const dataFile = path.join(dir, `${key}.m3u`);
+  const metaFile = path.join(dir, `${key}.json`);
+  const meta = JSON.parse(fs.readFileSync(metaFile, 'utf8'));
+  assert.match(meta.sha256, /^[0-9a-f]{64}$/);
+  assert.equal(meta.bytes, fs.statSync(dataFile).size);
+
+  // Um byte a mais (ou trocado) muda o sha256: o cache nao pode ser servido.
+  fs.appendFileSync(dataFile, '#EXTINF:-1,Intruso\nhttps://cdn.example.com/live/2.ts\n', 'utf8');
+  assert.equal(await readPlaylistCache(url), null);
+  assert.equal(fs.existsSync(dataFile), false, 'o dado corrompido deve ser apagado');
+  assert.equal(fs.existsSync(metaFile), false, 'o meta corrompido deve ser apagado');
+});
+
+test('cache do EPG em formato antigo (sem sha256) e descartado', async () => {
+  const url = 'http://epg-checksum.example.com/xmltv.php?username=a';
+  await saveEpgCache(url, '<?xml version="1.0"?><tv></tv>');
+  const dir = path.join(CACHE_DIR, 'epg');
+  const key = fileKey(url);
+  const dataFile = path.join(dir, `${key}.xml`);
+  const metaFile = path.join(dir, `${key}.json`);
+  fs.writeFileSync(metaFile, JSON.stringify({ savedAt: Date.now(), bytes: 29 }), 'utf8');
+
+  assert.equal(await readEpgCache(url), null);
+  assert.equal(fs.existsSync(dataFile), false);
+  assert.equal(fs.existsSync(metaFile), false);
+});
+
+test('urls.json guarda timestamp, descarta URLs vencidas e nao deixa temporarios', async () => {
+  const recente = 'http://recente.example.com/get.php?u=1';
+  const vencida = 'http://vencida.example.com/get.php?u=2';
+  const agora = Date.now();
+  const oitoDias = 8 * 24 * 60 * 60 * 1000;
+  fs.writeFileSync(path.join(CACHE_DIR, 'urls.json'), JSON.stringify({
+    version: 1,
+    urls: [
+      { url: vencida, at: agora - oitoDias },
+      { url: recente, at: agora },
+    ],
+  }), 'utf8');
+
+  const urls = await knownUrls();
+  assert.ok(urls.includes(recente));
+  assert.equal(urls.includes(vencida), false, 'URL vencida nao pode voltar no boot');
+  const gravado = JSON.parse(fs.readFileSync(path.join(CACHE_DIR, 'urls.json'), 'utf8'));
+  assert.equal(gravado.version, 1);
+  assert.deepEqual(gravado.urls.map((e) => e.url), [recente]);
+  assert.ok(gravado.urls[0].at > 0);
+
+  const nova = 'http://nova.example.com/get.php?u=3';
+  await rememberUrl(nova);
+  const depois = JSON.parse(fs.readFileSync(path.join(CACHE_DIR, 'urls.json'), 'utf8'));
+  const entrada = depois.urls.find((e) => e.url === nova);
+  assert.ok(entrada && Number.isFinite(entrada.at) && entrada.at > 0);
+  assert.deepEqual(fs.readdirSync(CACHE_DIR).filter((n) => n.endsWith('.tmp')), []);
+});
+
+test('podas simultaneas sao serializadas e nao derrubam o cache recem-gravado', async () => {
+  const url = 'http://concorrente.example.com/get.php?u=4';
+  const m3u = '#EXTM3U\n#EXTINF:-1,Canal\nhttps://cdn.example.com/live/4.ts\n';
+  await savePlaylistCache(url, { m3u });
+  await Promise.all(Array.from({ length: 8 }, () => pruneCache('playlist', 2)));
+  const lido = await readPlaylistCache(url);
+  assert.ok(lido, 'o cache recem-gravado deveria continuar legivel');
+  assert.equal(lido.m3u, m3u);
+  const dir = path.join(CACHE_DIR, 'playlist');
+  assert.ok(fs.readdirSync(dir).filter((n) => n.endsWith('.m3u')).length <= 2);
+  assert.deepEqual(fs.readdirSync(dir).filter((n) => n.endsWith('.tmp')), []);
+});
+
 test('m3uFromChannels reconstrói uma M3U que o parser entende de novo', async () => {
   const canais = [
     {
