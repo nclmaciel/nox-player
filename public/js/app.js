@@ -696,6 +696,14 @@ function refreshContinueCount() {
   if (count) count.textContent = countProgressOfKind(state.kind).toLocaleString('pt-BR');
 }
 
+/** Atualiza so o contador do grupo "Favoritos" sem repintar o painel. */
+function refreshFavoritesCount() {
+  const botao = els.groups.querySelector('button[data-key="__fav__"]');
+  if (!botao) return;
+  const count = botao.querySelector('.count');
+  if (count) count.textContent = countFavoritesOfKind(state.kind).toLocaleString('pt-BR');
+}
+
 /* ------------------------------------------------------------------ */
 /* visto recentemente (historico de canais)                             */
 /* ------------------------------------------------------------------ */
@@ -748,28 +756,19 @@ function applyRecentScope(url) {
  * Se a validacao nao consegue acontecer, os historicos ficam fechados (nada
  * e mostrado): e' melhor esconder um item normal do que revelar um adulto.
  *
+ * Resultado em cache por 30s por playlist: revalidar em toda navegacao
+ * gerava uma chamada extra por aba/aba historica sem ganho de seguranca
+ * relevante (os ids novos entram validados por add direto).
+ *
  * @returns {Promise<object|null>} os itens seguros devolvidos pelo servidor
  */
-async function validarHistorico() {
-  const ids = [...new Set([
-    ...state.recent,
-    ...state.progress.map((item) => item.id),
-  ].filter(Boolean))];
+let historicoCache = { escopo: null, em: 0, resposta: null };
+const HISTORICO_CACHE_MS = 30 * 1000;
+
+/** Marca nos conjuntos de seguranca os ids confirmados pelo servidor. */
+function marcarHistoricoSeguro(response) {
   state.historySafe.recent.clear();
   state.historySafe.progress.clear();
-  if (!ids.length) {
-    refreshRecentCount();
-    refreshContinueCount();
-    return { ok: true, total: 0, items: [], excludedAdultIds: [] };
-  }
-
-  const response = await api.channelsByIds(ids).catch(() => null);
-  if (!response) {
-    refreshRecentCount();
-    refreshContinueCount();
-    return null;
-  }
-
   const safeIds = new Set((response.items || [])
     .filter((item) => !item.adult)
     .map((item) => String(item.id)));
@@ -779,6 +778,41 @@ async function validarHistorico() {
   for (const item of state.progress) {
     if (safeIds.has(item.id)) state.historySafe.progress.add(item.id);
   }
+}
+
+async function validarHistorico() {
+  const escopo = favoritesScope;
+  const agora = Date.now();
+  if (historicoCache.escopo === escopo && agora - historicoCache.em < HISTORICO_CACHE_MS) {
+    // O cache evita a ida a rede, mas nao a marca local: um apply*Scope pode
+    // ter limpado os conjuntos desde a ultima validacao.
+    marcarHistoricoSeguro(historicoCache.resposta);
+    refreshRecentCount();
+    refreshContinueCount();
+    return historicoCache.resposta;
+  }
+  const ids = [...new Set([
+    ...state.recent,
+    ...state.progress.map((item) => item.id),
+  ].filter(Boolean))];
+  state.historySafe.recent.clear();
+  state.historySafe.progress.clear();
+  if (!ids.length) {
+    refreshRecentCount();
+    refreshContinueCount();
+    const resposta = { ok: true, total: 0, items: [], excludedAdultIds: [] };
+    historicoCache = { escopo, em: agora, resposta };
+    return resposta;
+  }
+
+  const response = await api.channelsByIds(ids).catch(() => null);
+  if (!response) {
+    refreshRecentCount();
+    refreshContinueCount();
+    return null;
+  }
+
+  marcarHistoricoSeguro(response);
 
   // Entradas adultas de uma versao anterior saem do storage local. O id sozinho
   // nao expoe conteudo: ele ja estava no navegador e so e usado para a limpeza.
@@ -809,6 +843,7 @@ async function validarHistorico() {
     // Os contadores do painel e as faixas da tela inicial mudaram.
     renderGroups();
   }
+  historicoCache = { escopo, em: agora, resposta: response };
   return response;
 }
 
@@ -1096,12 +1131,21 @@ function bindProgressEvents(video, channel) {
 }
 
 // Avisos visuais apenas para ERROS. Os avisos de sucesso/informacao continuam
-// só no leitor de tela (a pedido, a tela nao é poluída com mensagens).
+// sem layout na tela (a pedido), mas continuam saindo para o leitor de tela
+// via o live region #live-status.
 let toastErro = null;
 let toastTimer = null;
 
+/** Anuncia a mensagem no live region (leitor de tela). */
+function announce(message) {
+  const alvo = document.getElementById('live-status');
+  if (alvo) alvo.textContent = String(message || '');
+}
+
 function toast(message, kind = 'info') {
-  if (kind !== 'error' || !message) return;
+  if (!message) return;
+  announce(message);
+  if (kind !== 'error') return; // sucesso/aviso: sem visual (preferencia do app)
   if (!toastErro) {
     toastErro = document.createElement('div');
     toastErro.className = 'toast-erro';
@@ -1190,6 +1234,9 @@ const player = new StreamPlayer(els.video, {
 
 /** Poller de progresso: um por carregamento (o anterior e descartado). */
 let playlistPoller = null;
+
+/** Carga da playlist em andamento: uma nova carga invalida a anterior. */
+let playlistGeneration = 0;
 
 /**
  * Categorias por tipo, como o servidor devolveu.
@@ -1288,6 +1335,10 @@ async function loadPlaylist(url, refresh = false) {
     toast('Informe a URL da playlist M3U.', 'error');
     return false;
   }
+  // Uma nova carga invalida o resultado de qualquer carga anterior que
+  // ainda esteja em voo (boot + clique em "Usar", por exemplo): a resposta
+  // que chegar por ultimo ganha, mas nunca mistura estado de duas cargas.
+  const generation = ++playlistGeneration;
   playlistLoading = true;
   playlistErro = '';
   splashFaseAtiva = 'playlist';
@@ -1309,6 +1360,10 @@ async function loadPlaylist(url, refresh = false) {
 
   try {
     const data = await api.playlist(url, refresh);
+    if (generation !== playlistGeneration) {
+      // Chegou tarde: uma carga mais nova ja venceu. Descarta em silencio.
+      return false;
+    }
     stopPlaylistPoller();
     playlistLoading = false;
     state.groups = data.groups || [];
@@ -1337,11 +1392,12 @@ async function loadPlaylist(url, refresh = false) {
     // Conserva o contexto do usuario (aba de biblioteca, favoritos, busca):
     // so recua a categoria quando ela nao existe na aba ativa (ou quando foi
     // ocultada nas Configuracoes).
-    const groupAtivo = visibleCategories(state.kind).find((c) => c.key === state.group);
     if (!KINDS[state.kind]) {
       state.kind = 'live';
       syncKindTabs();
-    } else if (state.group && !groupAtivo) {
+    }
+    const groupAtivo = visibleCategories(state.kind).find((c) => c.key === state.group);
+    if (state.group && !groupAtivo) {
       state.group = null;
     }
     // A aba ativa abre no historico do usuario ("Visto Recentemente" em
@@ -1370,6 +1426,10 @@ async function loadPlaylist(url, refresh = false) {
     return true;
   } catch (error) {
     stopPlaylistPoller();
+    if (generation !== playlistGeneration) {
+      // Carga substituida por outra: ignora o erro da antiga em silencio.
+      return false;
+    }
     playlistLoading = false;
     playlistErro = error.message;
     setStatus(error.message, 'error');
@@ -1700,6 +1760,9 @@ async function startLivePlayback() {
  */
 function maybeStartLivePlayback() {
   if (state.kind !== 'live') return;
+  // Sem interacao do usuario na sessao, o navegador nem libera o autoplay
+  // (e o provedor nao deve receber conexao so por abrir o app).
+  if (navigator.userActivation && !navigator.userActivation.hasBeenActive) return;
   if (!els.channels.children.length) return;
   // So com a biblioteca visivel: se o usuario saiu para a tela inicial ou
   // para as configuracoes enquanto a playlist carregava, o autoplay espera.
@@ -4150,6 +4213,9 @@ async function usarPlaylist(url) {
   const epgUrl = (entrada && entrada.epgUrl) || derivarEpgUrl(url);
   const epgAtual = readStored(STORE.epg, '');
   const baixarEpg = epgUrl && epgUrl !== epgAtual;
+  // A nova playlist pode ter um EPG diferente: nao tratar o atual como valido
+  // ate a carga (ou a leitura do cache de hoje) terminar.
+  if (baixarEpg) state.epgLoaded = false;
   // Reserva a splash para o EPG e so' inicia ele DEPOIS da playlist.
   const liberarEpg = baixarEpg ? splashReservarEpg() : null;
   const ok = await splashAguardar(loadPlaylist(url));
@@ -4245,6 +4311,52 @@ async function limparCacheDaPlaylist(url, epgUrl) {
 }
 
 /**
+ * Devolve a tela ao estado "sem playlist".
+ *
+ * Chamado quando a playlist ativa e removida e nao sobra nenhuma: o
+ * catalogo/historico/EPG da playlist apagada some da tela (os dados dela
+ * ja foram limpos pelo backend e pelo navegador).
+ */
+function resetarEstadoPlaylist() {
+  state.groups = [];
+  state.total = 0;
+  state.seriesTotal = 0;
+  state.typeCounts = { live: 0, movie: 0, series: 0 };
+  state.categories = { live: [], movie: [], series: [] };
+  state.categoriesSource = { live: 'playlist', movie: 'playlist', series: 'playlist' };
+  state.group = null;
+  state.kind = 'live';
+  state.query = '';
+  state.offset = 0;
+  state.totalMatches = 0;
+  state.current = null;
+  state.currentId = null;
+  state.favorites = new Set();
+  state.favoritesOnly = false;
+  state.favoriteKinds.clear();
+  state.recent = [];
+  state.progress = [];
+  state.watched = [];
+  state.historySafe.recent.clear();
+  state.historySafe.progress.clear();
+  // A resposta em cache "validada" pode se referir a playlist anterior.
+  historicoCache = { escopo: null, em: 0, resposta: null };
+  state.continueOnly = false;
+  state.recentOnly = false;
+  state.epgLoaded = false;
+  els.search.value = '';
+  els.channels.innerHTML = '';
+  els.catalog.innerHTML = '';
+  els.channels.hidden = false;
+  els.catalog.hidden = true;
+  if (els.epgNow) els.epgNow.textContent = '';
+  if (els.epgList) els.epgList.innerHTML = '';
+  syncKindTabs();
+  renderGroups();
+  showView('home');
+}
+
+/**
  * Salva uma playlist na lista do navegador.
  *
  * A lista nao tem limite: o usuario pode guardar quantas playlists quiser.
@@ -4321,7 +4433,13 @@ async function removerPlaylist(id) {
   if (emUso) {
     removeStored(STORE.playlist);
     const proxima = restantes[0]?.url || '';
-    if (proxima) usarPlaylist(proxima).catch(() => {});
+    if (proxima) {
+      usarPlaylist(proxima).catch(() => {});
+    } else {
+      // Nao sobrou nenhuma: limpa o estado para nao mostrar o catalogo da
+      // playlist que acabou de sair (e o EPG voltado para ela).
+      resetarEstadoPlaylist();
+    }
   }
   renderPlaylists();
   toast(`Playlist "${playlistName(alvo)}" removida.`);
@@ -4659,7 +4777,11 @@ async function loadChannels({ reset = false } = {}) {
         try {
           data.items = await favoritosDoKind(state.kind);
           data.total = data.items.length;
-        } catch { /* sem playlist: a lista fica vazia */ }
+        } catch {
+          // Erro de rede/servidor: avisa, em vez de fingir "nenhum favorito".
+          data.erroCarregar = true;
+          toast('Nao foi possivel carregar os favoritos. Tente de novo.', 'error');
+        }
       }
     } else if (state.recentOnly && !state.query) {
       // "Visto Recentemente": os ids guardados no navegador, na ordem do
@@ -4741,7 +4863,9 @@ async function loadChannels({ reset = false } = {}) {
       if (state.continueOnly) {
         els.empty.textContent = `Nada para continuar em ${KINDS[state.kind].label.toLowerCase()} ainda. Comece um item e ele aparece aqui.`;
       } else if (state.favoritesOnly) {
-        els.empty.textContent = `Nenhum favorito em ${KINDS[state.kind].label.toLowerCase()}. Clique na estrela ao lado de um item.`;
+        els.empty.textContent = data.erroCarregar
+          ? 'Nao foi possivel carregar os favoritos. Verifique a conexao — tente de novo.'
+          : `Nenhum favorito em ${KINDS[state.kind].label.toLowerCase()}. Clique na estrela ao lado de um item.`;
       } else if (state.recentOnly) {
         els.empty.textContent = 'Nenhum canal visto ainda. Assiste a um canal e ele aparece aqui.';
       } else if (!state.group && !state.query) {
@@ -5246,7 +5370,7 @@ function toggleFavorite(id, type) {
     }
   }
   // O contador do grupo "Favoritos" mudou.
-  renderGroups();
+  refreshFavoritesCount();
   if (state.favoritesOnly) loadChannels({ reset: true });
 }
 
@@ -5297,9 +5421,9 @@ function selectChannel(channel) {
   els.favToggle.setAttribute('aria-pressed', String(isFav));
 
   updateRowSelection();
-  const row = els.channels.querySelector(`[data-id="${channel.id}"]`);
+  const row = els.channels.querySelector(`[data-id="${CSS.escape(channel.id)}"]`);
   if (row) row.scrollIntoView({ block: 'nearest' });
-  const card = els.catalog.querySelector(`[data-id="${channel.id}"]`);
+  const card = els.catalog.querySelector(`[data-id="${CSS.escape(channel.id)}"]`);
   if (card) card.scrollIntoView({ block: 'nearest' });
 
   // O EPG (XMLTV) descreve transmissao ao vivo; filme/serie nao tem grade.
@@ -6370,6 +6494,14 @@ document.addEventListener('fullscreenchange', () => {
 document.addEventListener('keydown', (event) => {
   const target = event.target;
   const typing = target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT');
+  // Elementos interativos (botoes, links, controles) precisam do espaco e
+  // das setas para funcionar: o atalho global so vale quando o foco esta
+  // fora deles.
+  // Linhas de canal (.channel, role=option) ficam de fora: nelas o Espaco
+  // continua controlando o player e as setas movem pela lista.
+  const interactive = target && typeof target.closest === 'function'
+    && !target.closest('.channel')
+    && target.closest('button, a[href], input, select, textarea, [role="button"], [role="tab"], [contenteditable]');
 
   // Na tela inicial nao ha player em cena: os atalhos do video (Espaco, F,
   // M) nao valem ali. O Espaco precisa ativar o botao focado — sequestrar a
@@ -6440,15 +6572,19 @@ document.addEventListener('keydown', (event) => {
   if (typing) return;
 
   if (event.key === ' ') {
+    // Botao focado: espaco ativa o botao (comportamento padrao), nao o player.
+    if (interactive) return;
     event.preventDefault();
     if (els.video.paused) els.video.play().catch(() => {});
     else els.video.pause();
-  } else if (event.key.toLowerCase() === 'f') {
+  } else if (event.key.toLowerCase() === 'f' && !interactive) {
     if (document.fullscreenElement) document.exitFullscreen?.().catch(() => {});
     else els.video.requestFullscreen?.().catch(() => {});
-  } else if (event.key.toLowerCase() === 'm') {
+  } else if (event.key.toLowerCase() === 'm' && !interactive) {
     els.video.muted = !els.video.muted;
-  } else if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+  } else if ((event.key === 'ArrowDown' || event.key === 'ArrowUp') && !interactive) {
+    // Fora da aba Canais a lista esta escondida: nao roubar as setas.
+    if (els.channels.hidden) return;
     const rows = [...els.channels.querySelectorAll('.channel')];
     if (!rows.length) return;
     event.preventDefault();
