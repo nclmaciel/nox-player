@@ -181,6 +181,32 @@ test('isBlockedAddress barra enderecos nao publicos por padrao', () => {
   });
 });
 
+test('isBlockedAddress barra IPv4 mapeado/compativel em IPv6 (regressao)', () => {
+  semPermissaoPrivada(() => {
+    // O bypass original: a forma hex do 169.254.169.254 passava batida
+    // (http://[::ffff:a9fe:a9fe]/ alcancava os metadados da nuvem).
+    assert.equal(isBlockedAddress('::ffff:a9fe:a9fe'), true);
+    assert.equal(isBlockedAddress('[::ffff:a9fe:a9fe]'), true);
+    assert.equal(isBlockedAddress('0:0:0:0:0:ffff:a9fe:a9fe'), true);
+    assert.equal(isBlockedAddress('::169.254.169.254'), true);
+    assert.equal(isBlockedAddress('0:0:0:0:0:0:a9fe:a9fe'), true);
+    assert.equal(isBlockedAddress('::ffff:0a00:0001'), true); // 10.0.0.1
+    // Forma publica do mesmo truque passa: so o endereco interno e barrado.
+    assert.equal(isBlockedAddress('::ffff:8.8.8.8'), false);
+    assert.equal(isBlockedAddress('::ffff:808:808'), false);
+    // "::" e "::1" caem em 0.0.0.0/8 pela mesma via.
+    assert.equal(isBlockedAddress('::'), true);
+    // IPv6 invalido falha fechado.
+    assert.equal(isBlockedAddress('::ffff:999.1.1.1'), true);
+    assert.equal(isBlockedAddress('1:2:3:4:5:6:7:8:9'), true);
+    assert.equal(isBlockedAddress('::g1::'), true);
+    // Zona (%) cai fora antes da analise; fe80 continua barrado.
+    assert.equal(isBlockedAddress('fe80::1%eth0'), true);
+    // Case-insensitive.
+    assert.equal(isBlockedAddress('FE80::1'), true);
+  });
+});
+
 test('isLocalDemoTarget so libera /demo/ do proprio servidor', () => {
   const porta = Number(process.env.PORT || 4300);
   assert.equal(isLocalDemoTarget(`http://127.0.0.1:${porta}/demo/demo.m3u`), true);
