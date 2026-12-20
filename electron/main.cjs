@@ -165,14 +165,21 @@ function keepLog(chunk, stream) {
   }
 }
 
-/** Espera o `/api/health` do servidor responder 200. */
+/**
+ * Espera o `/api/health` do servidor responder.
+ *
+ * A sonda nao leva o token de sessao, entao depois da exigencia de token em
+ * `/api/*` a resposta normal e' 401 — que tambem prova que o servidor subiu e
+ * esta atendendo. 200 (caso o gate mude) e 401 contam como pronto; qualquer
+ * outra coisa (porta ainda fechando, outro servico na porta) continua tentando.
+ */
 function waitForServer(timeoutMs = STARTUP_TIMEOUT_MS) {
   const deadline = Date.now() + timeoutMs;
   return new Promise((resolve, reject) => {
     const attempt = () => {
       const request = http.get(HEALTH, (response) => {
         response.resume();
-        if (response.statusCode === 200) resolve();
+        if (response.statusCode === 200 || response.statusCode === 401) resolve();
         else retry();
       });
       request.on('error', retry);

@@ -89,6 +89,25 @@ test('/api/health responde', async () => {
   assert.equal(data.port, PORT);
 });
 
+test('/api/health sem token responde 401 (gate intacto)', async () => {
+  // A sonda do Electron nao manda token: o servidor precisa responder (401),
+  // nao ficar mudo. E' esse 401 que o `waitForServer` do Electron aceita como
+  // prova de que o servidor subiu.
+  const { status, body } = await new Promise((resolve, reject) => {
+    const req = http.get(`${BASE}/api/health`, (res) => {
+      let texto = '';
+      res.setEncoding('utf8');
+      res.on('data', (chunk) => { texto += chunk; });
+      res.on('end', () => resolve({ status: res.statusCode, body: texto }));
+    });
+    req.on('error', reject);
+  });
+  assert.equal(status, 401);
+  const data = JSON.parse(body);
+  assert.equal(data.ok, false);
+  assert.match(data.error, /Sessao invalida/);
+});
+
 test('o servidor nao expoe playlist padrao', async () => {
   const res = await fetch(`${BASE}/api/health`);
   const data = await res.json();
