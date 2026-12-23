@@ -79,7 +79,7 @@ const MAX_LIMIT = 500;
 // servidor. Ele e' opcional.
 //
 // O player NAO tem playlist padrao: quem escolhe a playlist e' o usuario,
-// que cola a URL de qualquer servidor na pagina de Playlists. O servidor
+// que cola a URL de qualquer servidor nas Configuracoes (card Playlists). O servidor
 // nao guarda nem sugere nenhuma — ele apenas indexa e serve o que o
 // usuario pediu.
 //
@@ -607,9 +607,19 @@ function sendJson(res, status, value) {
   send(res, status, JSON.stringify(value), { 'Content-Type': 'application/json; charset=utf-8' });
 }
 
+/**
+ * Tempo maximo SEM nenhum byte chegando de um download de playlist/EPG.
+ *
+ * E' tempo de inatividade, nao do download inteiro: a playlist tem dezenas de
+ * MB e o download continua enquanto houver dado vindo. O valor antigo (180 s)
+ * fazia o app ficar minutos "carregando" quando o provedor aceita a conexao e
+ * nunca responde: o erro so aparecia depois de tres tentativas de tres minutos.
+ */
+const TEXT_DOWNLOAD_TIMEOUT_MS = 30_000;
+
 /** Baixa um recurso texto com progresso (a playlist tem dezenas de MB). */
 async function fetchTextWithProgress(url, state, signal = undefined, maxBytes = MAX_TEXT_BYTES) {
-  const { req, res } = await fetchUpstream(url, {}, 'GET', 180_000, { signal });
+  const { req, res } = await fetchUpstream(url, {}, 'GET', TEXT_DOWNLOAD_TIMEOUT_MS, { signal });
   if (res.statusCode >= 400) {
     req.destroy();
     const err = new Error(`O provedor respondeu HTTP ${res.statusCode}`);
@@ -930,7 +940,10 @@ async function loadPlaylist(rawUrl, refresh = false) {
     }
 
     try {
-      const text = await fetchTextWithRetry(target, state, 3, problemaDaPlaylist, controller.signal);
+      // Uma tentativa so: o usuario prefere ver o erro na hora a esperar
+      // minutos em silencia. O provedor costuma responder em segundos; quem
+      // passa de 30 s sem byte esta com problema para nao se resolver ja.
+      const text = await fetchTextWithRetry(target, state, 1, problemaDaPlaylist, controller.signal);
       if (controller.signal.aborted) {
         const err = new Error('Download cancelado.');
         err.name = 'AbortError';

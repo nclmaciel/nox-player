@@ -431,24 +431,24 @@ async function startBadBodyProvider({ falhas = 1, corpoRuim = '' }) {
   };
 }
 
-test('a playlist volta quando o provedor responde 200 com o corpo vazio', async () => {
-  // Regressao: o provedor às vezes devolve 200 com o corpo VAZIO (a geracao
-  // do arquivo estourou o tempo limite dele). O download "funcionou", mas
-  // nao veio nada: sem repetir, o app ficaria sem catalogo.
+test('corpo vazio do provedor vira erro na hora (sem repetir o download)', async () => {
+  // A pedido do usuario a playlist nao repete o download: se o provedor
+  // devolve 200 com o corpo VAZIO (a geracao do arquivo estourou o tempo
+  // limite dele), o app ve o erro na hora em vez de esperar tentativas.
   const provedor = await startBadBodyProvider({ falhas: 1, corpoRuim: '' });
   try {
     const res = await fetch(`${BASE}/api/playlist?url=${encodeURIComponent(provedor.url)}`);
     const data = await res.json();
-    assert.equal(res.status, 200);
-    assert.equal(data.ok, true);
-    assert.equal(data.total, 2, 'o indice veio da segunda tentativa');
-    assert.ok(provedor.tentativas >= 2, 'o servidor deveria ter repetido o download');
+    assert.equal(res.status, 502);
+    assert.equal(data.ok, false);
+    assert.match(data.error, /vazia/i);
+    assert.equal(provedor.tentativas, 1, 'a carga deve tentar uma unica vez');
   } finally {
     provedor.server.close();
   }
 });
 
-test('a playlist volta quando o provedor responde 200 com um HTML de erro', async () => {
+test('HTML de erro do provedor vira erro na hora (sem repetir o download)', async () => {
   // Mesmo caso do corpo vazio, mas com a pagina de erro do provedor: o
   // texto nem parece uma M3U.
   const provedor = await startBadBodyProvider({
@@ -458,24 +458,26 @@ test('a playlist volta quando o provedor responde 200 com um HTML de erro', asyn
   try {
     const res = await fetch(`${BASE}/api/playlist?url=${encodeURIComponent(provedor.url)}`);
     const data = await res.json();
-    assert.equal(res.status, 200);
-    assert.equal(data.total, 2);
+    assert.equal(res.status, 502);
+    assert.equal(data.ok, false);
+    assert.match(data.error, /M3U/i);
+    assert.equal(provedor.tentativas, 1, 'a carga deve tentar uma unica vez');
   } finally {
     provedor.server.close();
   }
 });
 
-test('a playlist volta sozinha quando o provedor falha uma vez (502 passageiro)', async () => {
-  // Regressao: um 502 no meio do download deixava o app sem playlist ate o
-  // usuario clicar "Recarregar" na mao.
+test('502 passageiro do provedor vira erro na hora (sem repetir o download)', async () => {
+  // A pedido do usuario: o erro chega logo, sem a repeticao silenciosa. O
+  // usuario ve a mensagem na tela de carregamento e decide recarregar.
   const provedor = await startFlakyProvider({ falhas: 1 });
   try {
     const res = await fetch(`${BASE}/api/playlist?url=${encodeURIComponent(provedor.url)}`);
     const data = await res.json();
-    assert.equal(res.status, 200);
-    assert.equal(data.ok, true);
-    assert.equal(data.total, 2);
-    assert.equal(provedor.tentativas, 2, 'o download deveria ter sido repetido uma vez');
+    assert.equal(res.status, 502);
+    assert.equal(data.ok, false);
+    assert.match(data.error, /HTTP 502/);
+    assert.equal(provedor.tentativas, 1, 'a carga deve tentar uma unica vez');
   } finally {
     provedor.server.close();
   }

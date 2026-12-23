@@ -144,7 +144,8 @@ function migrateLegacyFavorites(url) {
 const STORE = {
   playlist: 'iptv:playlistUrl',
   epg: 'iptv:epgUrl',
-  // Lista de playlists M3U guardadas no navegador (a pagina "Playlists").
+  // Lista de playlists M3U guardadas no navegador (o card "Playlists" das
+  // Configuracoes).
   // Cada entrada e { id, name, url, epgUrl? }.
   playlists: 'iptv:playlists',
   favorites: 'iptv:favorites', // legado (favoritos sem escopo de playlist)
@@ -185,19 +186,22 @@ const els = {
   search: $('#search'),
   channels: $('#channels'),
   catalog: $('#catalog'),
+  tabView: $('#view-channels'),
   stage: $('#stage'),
   stageBar: $('#stage-bar'),
   backCatalog: $('#back-catalog'),
   empty: $('#empty'),
+  emptyText: $('#empty-texto'),
   video: $('#video'),
   overlay: $('#video-overlay'),
   overlayText: $('#overlay-text'),
   overlayRetry: $('#overlay-retry'),
   nowLogo: $('#now-logo'),
+  nowLiveDot: $('#now-live-dot'),
   nowTitle: $('#now-title'),
   nowGroup: $('#now-group'),
   nowStatus: $('#now-status'),
-  favToggle: $('#fav-toggle'),
+  listHeadTitle: $('#list-head-title'),
   epgNow: $('#epg-now'),
   epgList: $('#epg-list'),
   // tela inicial (a marca no alto da coluna e a validade da playlist no
@@ -217,22 +221,28 @@ const els = {
   navPilula: $('#nav-pilula'),
   searchField: $('#search-field'),
   backHome: $('#back-home'),
-  // menu do app (canto superior esquerdo): playlists e configuracoes
-  topbarMenu: $('#topbar-menu'),
-  menuPainel: $('#topbar-menu-painel'),
+  // o botao "Ajustes" da barra (a direita de "Series"): abre as Configuracoes
+  topbarSettings: $('#topbar-settings'),
   // pagina de configuracoes
   mainLayout: $('#main-layout'),
   settingsPage: $('#page-settings'),
-  // pagina de playlists (varios provedores M3U)
-  playlistsPage: $('#page-playlists'),
+  // playlists (varios provedores M3U), dentro das Configuracoes
   playlistsList: $('#playlists-list'),
   playlistsAdd: $('#playlists-add'),
   playlistsForm: $('#playlists-form'),
+  playlistsTipoM3u: $('#playlists-tipo-m3u'),
+  playlistsTipoXtream: $('#playlists-tipo-xtream'),
+  playlistsCampoUrl: $('#playlists-campo-url'),
+  playlistsCamposXtream: $('#playlists-campos-xtream'),
   playlistsName: $('#playlists-name'),
   playlistsUrl: $('#playlists-url'),
+  playlistsServidor: $('#playlists-servidor'),
+  playlistsUsuario: $('#playlists-usuario'),
+  playlistsSenha: $('#playlists-senha'),
+  playlistsEpg: $('#playlists-epg'),
   playlistsCancel: $('#playlists-cancel'),
 
-  // validade da playlist em uso (pagina Playlists)
+  // validade da playlist em uso (Configuracoes)
   // listas do app (configuracoes): "Visto Recentemente" e "Continue Assistindo"
   listasInfo: $('#listas-info'),
   limparCanais: $('#limpar-canais'),
@@ -268,6 +278,12 @@ const els = {
   pinError: $('#pin-error'),
   pinConfirm: $('#pin-confirm'),
   pinCancel: $('#pin-cancel'),
+  // dialogo de confirmacao (acoes destrutivas, ex.: limpar historico)
+  confirmModal: $('#confirm-modal'),
+  confirmTitulo: $('#confirm-titulo'),
+  confirmDesc: $('#confirm-desc'),
+  confirmOk: $('#confirm-ok'),
+  confirmCancel: $('#confirm-cancel'),
   // pagina de busca (canais, filmes e series: o campo de busca e' o da barra
   // do topo)
   searchPage: $('#page-search'),
@@ -519,7 +535,11 @@ function starIcon() {
   svg.setAttribute('focusable', 'false');
   svg.classList.add('star-icon');
   const path = document.createElementNS(ns, 'path');
-  path.setAttribute('d', 'M12 2.5l2.29 6.34 6.75.22-5.33 4.15 1.87 6.48L12 15.9l-5.58 3.79 1.87-6.48-5.33-4.15 6.75-.22z');
+  // O traco da estrela nasce 0,9 unidade ACIMA do centro do viewBox (o ponto
+  // de cima fica em y=2.5 e a ponta de baixo em y=19.69, centro 11.1): o
+  // glifo aparecia um pouco acima do meio do botao. O traco abaixo (centro em
+  // y=12) centraliza a estrela dentro do botao em todo o app.
+  path.setAttribute('d', 'M12 3.4l2.29 6.34 6.75.22-5.33 4.15 1.87 6.48L12 16.8l-5.58 3.79 1.87-6.48-5.33-4.15 6.75-.22z');
   svg.appendChild(path);
   return svg;
 }
@@ -532,8 +552,6 @@ function refreshFavoriteStars() {
     const isFav = state.favorites.has(row.dataset.id);
     fav.classList.toggle('on', isFav);
   }
-  const currentIsFav = Boolean(state.currentId) && state.favorites.has(state.currentId);
-  els.favToggle.setAttribute('aria-pressed', String(currentIsFav));
 }
 
 /**
@@ -724,17 +742,21 @@ function countProgressOfKind(kind) {
 /** Atualiza o contador da categoria sem repintar o painel inteiro. */
 function refreshContinueCount() {
   const botao = els.groups.querySelector('button[data-key="__continue__"]');
-  if (!botao) return;
-  const count = botao.querySelector('.count');
-  if (count) count.textContent = countProgressOfKind(state.kind).toLocaleString('pt-BR');
+  if (botao) {
+    const count = botao.querySelector('.count');
+    if (count) count.textContent = countProgressOfKind(state.kind).toLocaleString('pt-BR');
+  }
+  atualizarCabecalhoLista();
 }
 
 /** Atualiza so o contador do grupo "Favoritos" sem repintar o painel. */
 function refreshFavoritesCount() {
   const botao = els.groups.querySelector('button[data-key="__fav__"]');
-  if (!botao) return;
-  const count = botao.querySelector('.count');
-  if (count) count.textContent = countFavoritesOfKind(state.kind).toLocaleString('pt-BR');
+  if (botao) {
+    const count = botao.querySelector('.count');
+    if (count) count.textContent = countFavoritesOfKind(state.kind).toLocaleString('pt-BR');
+  }
+  atualizarCabecalhoLista();
 }
 
 /* ------------------------------------------------------------------ */
@@ -928,9 +950,11 @@ function countRecent() {
 /** Atualiza o contador do grupo sem repintar o painel inteiro. */
 function refreshRecentCount() {
   const botao = els.groups.querySelector('button[data-key="__recent__"]');
-  if (!botao) return;
-  const count = botao.querySelector('.count');
-  if (count) count.textContent = countRecent().toLocaleString('pt-BR');
+  if (botao) {
+    const count = botao.querySelector('.count');
+    if (count) count.textContent = countRecent().toLocaleString('pt-BR');
+  }
+  atualizarCabecalhoLista();
 }
 
 /**
@@ -1378,7 +1402,6 @@ async function loadPlaylist(url, refresh = false) {
   const generation = ++playlistGeneration;
   playlistLoading = true;
   playlistErro = '';
-  splashFaseAtiva = 'playlist';
   setStatus('Conectando ao provedor de IPTV...', 'loading');
 
   // Um carregamento anterior ainda pode estar no ar: o poller antigo
@@ -1390,8 +1413,6 @@ async function loadPlaylist(url, refresh = false) {
       if (status && status.message && status.state !== 'ready') {
         setStatus(status.message, 'loading');
       }
-      // A splash acompanha bytes/totais do download e a fase atual.
-      atualizarSplashComStatus(status, 'playlist');
     } catch { /* ignora falha de polling */ }
   }, 700);
 
@@ -1457,8 +1478,7 @@ async function loadPlaylist(url, refresh = false) {
     renderHome();
     // A validade exibida no alto da coluna precisa ser refeita.
     updateAccountInfo({ force: true });
-    // A playlist terminou: se o EPG ainda estiver baixando, ele assume a barra.
-    splashFaseAtiva = 'epg';
+    // A playlist terminou: a splash fecha (o EPG desce depois, fora dela).
     esconderSplash();
     return true;
   } catch (error) {
@@ -1469,9 +1489,11 @@ async function loadPlaylist(url, refresh = false) {
     }
     playlistLoading = false;
     playlistErro = error.message;
-    setStatus(error.message, 'error');
-    splashFaseAtiva = 'epg';
-    esconderSplash();
+    // O erro aparece na propria tela de carregamento (os pontos param) e ela
+    // espera o usuario clicar em "Voltar" em vez de sumir sem aviso. Sem
+    // toast por cima: o aviso ja' esta na tela.
+    els.liveStatus.textContent = error.message;
+    mostrarErroSplash(error.message);
     // A URL nao e salva em caso de falha (so em caso de sucesso): a
     // proxima abertura do app tenta a carga de novo.
     return false;
@@ -1549,6 +1571,13 @@ function beginFreshLoad() {
 function syncKindTabs() {
   const view = currentView();
   els.backHome.classList.toggle('active', view === 'home' || view === 'search');
+  // "Ajustes" acende (com a pilula) enquanto as Configuracoes estao em cena.
+  if (els.topbarSettings) {
+    const atConfig = view === 'settings';
+    els.topbarSettings.classList.toggle('active', atConfig);
+    if (atConfig) els.topbarSettings.setAttribute('aria-current', 'page');
+    else els.topbarSettings.removeAttribute('aria-current');
+  }
   for (const button of els.libTabs) {
     const active = view === 'main' && button.dataset.kind === state.kind;
     button.classList.toggle('active', active);
@@ -1725,6 +1754,8 @@ function abrirAba(kind) {
   // tela principal).
   fecharDetalhesAoEscolherCategoria();
   renderGroups();
+  // Reabrir a aba recomeca a navegacao pelo topo do painel de categorias.
+  if (els.groups) els.groups.scrollTop = 0;
   loadChannels({ reset: true });
 }
 
@@ -1759,6 +1790,9 @@ function setKind(kind) {
   syncKindTabs();
   renderGroups();
   applyKindLayout();
+  // Trocar de aba recomeca a navegacao pelo topo do painel de categorias
+  // (a aba abre no historico/primeiro grupo, que fica no alto da lista).
+  if (els.groups) els.groups.scrollTop = 0;
   loadChannels({ reset: true });
 }
 
@@ -1840,6 +1874,8 @@ function applyKindLayout() {
   closeVodDetail();
   const vod = isVodKind();
   els.mainLayout.classList.toggle('vod', vod);
+  // O icone do vazio muda conforme a aba: claquete em Filmes, TV em Series.
+  if (els.empty) els.empty.dataset.kind = state.kind;
   // Saindo do player em tela cheia: encerra o stream. Sem isso o video
   // continuaria consumindo a conexao do provedor com a tela trocada.
   if (els.mainLayout.classList.contains('playing')) stopPlayback('Playback parado.');
@@ -2031,18 +2067,48 @@ function stopPlayback(message = 'Playback parado.') {
   statusPlayer(message);
 }
 
-/** Exibe uma das telas: 'home' (inicial), 'main' (biblioteca), 'settings', 'playlists', 'search'. */
+// Ordem das telas na barra do topo (esquerda -> direita). Serve para a tela
+// nova entrar deslizando do lado certo, como a pilula que desliza entre os
+// itens da navegacao.
+const ORDEM_DAS_TELAS = { home: 0, main: 1, settings: 2 };
+
+/** Direcao do deslizamento na troca de telas: 'direita' (avancando) ou
+ *  'esquerda' (voltando); '' quando a tela nao mudou. */
+function direcaoDaTroca(de, para) {
+  if (!de || de === para) return '';
+  if (para === 'search') return 'direita';
+  if (de === 'search') return 'esquerda';
+  return (ORDEM_DAS_TELAS[para] ?? 0) >= (ORDEM_DAS_TELAS[de] ?? 0) ? 'direita' : 'esquerda';
+}
+
+/** Marca a tela que acabou de entrar com a animacao de deslizamento. */
+function animarTrocaDeTela(direcao) {
+  const alvos = [els.home, els.mainLayout, els.settingsPage, els.searchPage];
+  for (const el of alvos) {
+    if (!el) continue;
+    el.classList.remove('tela-entra-direita', 'tela-entra-esquerda');
+  }
+  if (!direcao) return;
+  let alvo = null;
+  if (!els.home.hidden) alvo = els.home;
+  else if (!els.searchPage.hidden) alvo = els.searchPage;
+  else if (!els.settingsPage.hidden) alvo = els.settingsPage;
+  else if (!els.mainLayout.hidden) alvo = els.mainLayout;
+  if (!alvo) return;
+  alvo.classList.add(direcao === 'direita' ? 'tela-entra-direita' : 'tela-entra-esquerda');
+}
+
+/** Exibe uma das telas: 'home' (inicial), 'main' (biblioteca), 'settings', 'search'. */
 function showView(view) {
+  const viewAnterior = currentView();
   const atHome = view === 'home';
   const atSettings = view === 'settings';
   const atSearch = view === 'search';
-  const atPlaylists = view === 'playlists';
   const wasSearch = !els.searchPage.hidden;
   els.home.hidden = !atHome;
   els.mainUi.hidden = atHome || atSearch;
-  els.mainLayout.hidden = atSettings || atPlaylists;
+  els.mainLayout.hidden = atSettings;
   els.settingsPage.hidden = !atSettings;
-  els.playlistsPage.hidden = !atPlaylists;
   els.searchPage.hidden = !atSearch;
   // A busca da pagina de busca e' do contexto dela: ao sair, o campo volta a
   // ser o filtro da biblioteca (que e' o que state.query guarda).
@@ -2051,20 +2117,19 @@ function showView(view) {
   // usuario pede a busca (lupa ou "/") e fica aberto na pagina de busca, onde
   // e' o que o usuario esta usando.
   if (atSearch) expandirBusca(false);
-  else if (wasSearch || atHome || atSettings || atPlaylists) recolherBusca();
+  else if (wasSearch || atHome || atSettings) recolherBusca();
   // A barra do topo e' o cabecalho do app: ela fica na tela inicial, na
   // biblioteca e na pagina de busca (la ela e' o proprio campo de busca).
-  // A navegacao (Inicio / Canais / Filmes / Series) e' a mesma em todas as
-  // telas: nas paginas sem biblioteca em cena (Configuracoes, Playlists) ela
-  // continua visivel e leva para a biblioteca quando o usuario escolhe uma.
+  // A navegacao (Inicio / Canais / Filmes / Series / Ajustes) e' a
+  // mesma em todas as telas: nas Configuracoes (sem biblioteca em cena) elas
+  // continuam visiveis e levam de volta a biblioteca quando o usuario escolhe.
   // O botao da lupa troca de icone com o estado da busca (lupa fechada,
   // seta de "voltar" com o campo aberto): quem cuida disso e' o proprio
   // campo, em expandirBusca/recolherBusca.
   syncKindTabs();
-  // A tela inicial, a de Configuracoes, a de Playlists e a de busca escondem o
-  // player: o stream ficaria rodando em segundo plano, gastando a conexao do
-  // provedor.
-  if (atHome || atSettings || atSearch || atPlaylists) {
+  // A tela inicial, a de Configuracoes e a de busca escondem o player: o
+  // stream ficaria rodando em segundo plano, gastando a conexao do provedor.
+  if (atHome || atSettings || atSearch) {
     stopPlayback();
     // A grade/catalogo saiu de cena: capas agendadas ou em retentativa nao
     // precisam continuar consumindo conexoes do provedor.
@@ -2080,13 +2145,19 @@ function showView(view) {
   // A tela inicial e um catalogo: montar as secoes sempre que ela entra em
   // cena (o progresso e os favoritos podem ter mudado).
   if (atHome) renderHome();
-  if (atSettings) renderSettings();
-  if (atPlaylists) renderPlaylists();
+  if (atSettings) {
+    renderSettings();
+    // As playlists moram dentro das Configuracoes: a lista e' redesenhada a
+    // cada entrada (o que foi salvo/removido aparece atualizado).
+    renderPlaylists();
+  }
+  // Depois de todas as telas ajustadas: a que entrou desliza na direcao da
+  // topbar (da direita quando avanca na navegacao, da esquerda quando volta).
+  animarTrocaDeTela(direcaoDaTroca(viewAnterior, view));
 }
 
 function currentView() {
   if (!els.settingsPage.hidden) return 'settings';
-  if (!els.playlistsPage.hidden) return 'playlists';
   if (!els.searchPage.hidden) return 'search';
   if (!els.mainUi.hidden) return 'main';
   return 'home';
@@ -2098,8 +2169,8 @@ function currentView() {
 //
 // A tela inicial nao tem destaque nem cartoes: a logo "nox" abre a coluna e,
 // no rodape, fica a validade da playlist. Sem playlist carregada, a tela
-// mostra o aviso com o caminho para o menu. O que nao e catalogo (playlists e
-// configuracoes) mora no menu do canto superior esquerdo da barra.
+// mostra o aviso com o caminho para as Configuracoes. O que nao e catalogo
+// (playlists e ajustes) mora atras do botao "Ajustes" da barra.
 
 /** A tela inicial ja pediu a playlist (evita dois downloads). */
 let homePediuPlaylist = false;
@@ -2143,7 +2214,7 @@ function renderHome() {
   loadPlaylist(stored).then((ok) => {
     homePediuPlaylist = false;
     if (ok) return; // a propria carga chama renderHome() no fim
-    els.homeSecoes.replaceChildren(vaziaHome('Não foi possível carregar a playlist. Tente de novo pelo menu.'));
+    els.homeSecoes.replaceChildren(vaziaHome('Não foi possível carregar a playlist. Tente de novo em Configurações.'));
   }).catch(() => { homePediuPlaylist = false; });
 }
 
@@ -2177,6 +2248,10 @@ let homeFaixas = {
   prontas: false,
   filmes: [],
   series: [],
+  continuar: [],
+  // A aba que a faixa "Continue assistindo" abre no "Ver tudo" (a que tem
+  // mais itens em andamento; as duas abrem direto em "Continue Assistindo").
+  continuarTipo: 'movie',
 };
 
 /** Geracao do carregamento: uma resposta antiga nao escreve por cima da nova. */
@@ -2252,6 +2327,53 @@ async function itensAdicionados() {
 }
 
 /**
+ * Faixa "Continue assistindo": os titulos comecados e nao terminados, do
+ * mais recente para o mais antigo (a ordem de state.progress).
+ *
+ * Os ids so entram depois da validacao do servidor (validarHistorico): o
+ * catalogo adulto nunca aparece aqui, nem com o PIN — mesma regra da aba
+ * "Continue Assistindo". A barra de progresso vem de `progresso`, o mesmo
+ * campo que o catalogo usa para desenhar o preenchimento.
+ *
+ * @returns {Promise<{itens: object[], tipo: string}>} itens para a faixa e a
+ *   aba ('movie'|'series') que o "Ver tudo" deve abrir
+ */
+async function itensContinuarAssistindo() {
+  const vazio = { itens: [], tipo: 'movie' };
+  if (!state.progress.length) return vazio;
+  try {
+    await validarHistorico();
+  } catch {
+    // Sem confirmacao do servidor os historicos ficam fechados (regra do app).
+    return vazio;
+  }
+  const itens = [];
+  let filmes = 0;
+  let series = 0;
+  for (const p of state.progress) {
+    if (!state.historySafe.progress.has(p.id)) continue;
+    if (p.type === 'series') series += 1; else filmes += 1;
+    itens.push({
+      id: p.id,
+      name: p.name,
+      logo: p.logo,
+      url: p.url,
+      kind: 'direct',
+      type: p.type,
+      seriesId: p.seriesId,
+      epLabel: p.epLabel,
+      epTemporada: p.epTemporada,
+      epNum: p.epNum,
+      groupLabel: 'Continue Assistindo',
+      progresso: { position: p.position, duration: p.duration },
+    });
+    if (itens.length >= HOME_FAIXA_ITENS) break;
+  }
+  if (!itens.length) return vazio;
+  return { itens, tipo: filmes >= series ? 'movie' : 'series' };
+}
+
+/**
  * Busca (uma vez por playlist) o que as faixas precisam do servidor.
  */
 async function carregarFaixasHome() {
@@ -2263,6 +2385,8 @@ async function carregarFaixasHome() {
       prontas: false,
       filmes: [],
       series: [],
+      continuar: [],
+      continuarTipo: 'movie',
     };
     return;
   }
@@ -2274,13 +2398,21 @@ async function carregarFaixasHome() {
     prontas: false,
     filmes: [],
     series: [],
+    continuar: [],
+    continuarTipo: 'movie',
   };
-  const adicionados = await itensAdicionados();
+  // As duas buscas sao independentes: uma falha nao derruba a outra faixa.
+  const [adicionados, continuarInfo] = await Promise.all([
+    itensAdicionados(),
+    itensContinuarAssistindo(),
+  ]).catch(() => [{ filmes: [], series: [] }, { itens: [], tipo: 'movie' }]);
   if (geracao !== homeFaixasGeracao) return;
   homeFaixas.carregando = false;
   homeFaixas.prontas = true;
   homeFaixas.filmes = adicionados.filmes;
   homeFaixas.series = adicionados.series;
+  homeFaixas.continuar = continuarInfo.itens;
+  homeFaixas.continuarTipo = continuarInfo.tipo;
   if (!els.home.hidden) renderFaixasHome();
 }
 
@@ -2289,14 +2421,30 @@ async function carregarFaixasHome() {
  *
  * @param {string} titulo nome da faixa
  * @param {Array} itens itens do catalogo
+ * @param {string} tipo aba que o "Ver tudo" abre ('movie'|'series')
+ * @param {boolean} [mostrarVerTudo] mostra o "Ver tudo"? (padrao: sim)
  * @returns {HTMLElement} a secao da faixa
  */
-function faixaHome(titulo, itens) {
+function faixaHome(titulo, itens, tipo, mostrarVerTudo = true) {
   const secao = document.createElement('section');
   secao.className = 'home-faixa';
+  const cabecalho = document.createElement('div');
+  cabecalho.className = 'home-faixa-head';
   const nome = document.createElement('h2');
   nome.className = 'home-faixa-titulo';
   nome.textContent = titulo;
+  cabecalho.appendChild(nome);
+  // "Ver tudo": a porta de entrada da faixa para o catalogo inteiro do
+  // tipo (a mesma aba que o clique num cartao abre os detalhes).
+  if (mostrarVerTudo) {
+    const verTudo = document.createElement('button');
+    verTudo.type = 'button';
+    verTudo.className = 'home-faixa-mais';
+    verTudo.textContent = 'Ver tudo';
+    verTudo.setAttribute('aria-label', `Ver tudo: ${titulo}`);
+    verTudo.addEventListener('click', () => abrirCatalogo(tipo));
+    cabecalho.appendChild(verTudo);
+  }
   const trilho = document.createElement('div');
   trilho.className = 'home-faixa-trilho vod-grid';
   trilho.id = `home-faixa-trilho-${++homeFaixaNumero}`;
@@ -2306,8 +2454,20 @@ function faixaHome(titulo, itens) {
 
   // Sem setas, sem barra de rolagem e sem degradê: a faixa mostra os 10
   // cartoes de uma vez e eles cabem na largura (o tamanho vem do JS).
-  secao.append(nome, trilho);
+  secao.append(cabecalho, trilho);
   return secao;
+}
+
+/**
+ * Abre a aba de catalogo (Filmes/Series) do item indicado.
+ *
+ * `setKind` ja reabre o ponto de partida quando ja estamos na aba (como
+ * clicar na aba no topo), em vez de manter os filtros que estavam ativos;
+ * numa aba diferente, troca para ela.
+ */
+function abrirCatalogo(tipo) {
+  showView('main');
+  setKind(tipo);
 }
 
 /**
@@ -2378,11 +2538,20 @@ function tamanhoCartaoHome(quantas) {
 function renderFaixasHome() {
   if (!els.homeFaixas) return;
   const fragment = document.createDocumentFragment();
+  // A faixa de retomada vem primeiro: e' o que o usuario mais provavelmente
+  // quer continuar vendo. "Ver tudo" abre a aba com mais itens em andamento
+  // (as duas abrem em "Continue Assistindo" quando ha progresso).
+  if (homeFaixas.continuar.length) {
+    // "Ver tudo" so' aparece com a faixa CHEIA: com poucos itens em
+    // andamento o botao levaria para uma aba com a mesma lista curta.
+    const continuarCheia = homeFaixas.continuar.length >= HOME_FAIXA_ITENS;
+    fragment.appendChild(faixaHome('Continue assistindo', homeFaixas.continuar, homeFaixas.continuarTipo, continuarCheia));
+  }
   if (homeFaixas.filmes.length) {
-    fragment.appendChild(faixaHome('Filmes adicionados', homeFaixas.filmes));
+    fragment.appendChild(faixaHome('Filmes adicionados', homeFaixas.filmes, 'movie'));
   }
   if (homeFaixas.series.length) {
-    fragment.appendChild(faixaHome('Séries adicionadas', homeFaixas.series));
+    fragment.appendChild(faixaHome('Séries adicionadas', homeFaixas.series, 'series'));
   }
   els.homeFaixas.replaceChildren(fragment);
   // O cartao encolhe conforme o numero de faixas: assim elas cabem na
@@ -2436,37 +2605,85 @@ function abrirDaHome(channel) {
   openVodDetail(channel);
 }
 
-/** Aviso de tela vazia (sem playlist): o caminho e o menu do canto esquerdo. */
+/** Aviso de tela vazia (sem playlist): o caminho e o botao "Ajustes". */
 function vaziaHome(erro = '') {
   const bloco = document.createElement('div');
   bloco.className = 'home-vazia-total';
   const forte = document.createElement('strong');
   forte.textContent = erro ? 'Não foi possível carregar a playlist' : 'Nenhuma playlist carregada';
   const texto = document.createElement('span');
-  texto.textContent = erro || 'Adicione a URL da sua playlist M3U para ver canais, filmes e séries aqui.';
+  texto.textContent = erro || 'Adicione uma playlist para começar a assistir.';
   bloco.append(forte, texto);
 
-  // Atalho direto: nem todo mundo vai perceber o menu no canto esquerdo.
+  // Atalho direto: as playlists moram nas Configuracoes (o botao "Ajustes" da
+  // barra); aqui o botao ja abre o formulario de adicionar.
   const botao = document.createElement('button');
   botao.type = 'button';
   botao.className = 'btn primary home-vazia-add';
   botao.textContent = 'Adicionar playlist';
   botao.addEventListener('click', () => {
-    showView('playlists');
+    openPlaylistsView();
     abrirFormularioPlaylist();
   });
   bloco.appendChild(botao);
   return bloco;
 }
 
-/** Aviso de carga na tela inicial (a playlist esta sendo buscada). */
+/**
+ * Carga da tela inicial: faixas de esqueletos (titulo + cartoes), no
+ * formato do conteudo que vai chegar. O texto fica num sr-only para o
+ * leitor de tela; os placeholders sao aria-hidden.
+ */
 function carregandoHome() {
-  const bloco = document.createElement('div');
-  bloco.className = 'home-vazia-total';
-  const texto = document.createElement('span');
-  texto.textContent = 'Carregando a playlist…';
-  bloco.appendChild(texto);
-  return bloco;
+  const wrap = document.createElement('div');
+  wrap.className = 'home-skeleton';
+  wrap.setAttribute('role', 'status');
+  const sr = document.createElement('span');
+  sr.className = 'sr-only';
+  sr.textContent = 'Carregando a playlist…';
+  wrap.appendChild(sr);
+  for (let faixa = 0; faixa < 2; faixa += 1) {
+    const secao = document.createElement('div');
+    secao.className = 'home-faixa';
+    secao.setAttribute('aria-hidden', 'true');
+    const titulo = document.createElement('div');
+    titulo.className = 'skeleton skeleton-title';
+    const trilho = document.createElement('div');
+    trilho.className = 'skeleton-trilho';
+    for (let i = 0; i < 10; i += 1) {
+      const poster = document.createElement('div');
+      poster.className = 'skeleton skeleton-poster';
+      trilho.appendChild(poster);
+    }
+    secao.append(titulo, trilho);
+    wrap.appendChild(secao);
+  }
+  return wrap;
+}
+
+/* skeletons reutilizaveis (catalogo e busca): mesmos placeholders da home,
+   no formato do conteudo que vai chegar. */
+
+/** Cria um cartao fantasma (2:3) ou uma linha fantasma de canal. */
+function skeletonItem(tipo) {
+  const el = document.createElement('div');
+  el.className = tipo === 'row' ? 'skeleton skeleton-row' : 'skeleton skeleton-card';
+  el.setAttribute('aria-hidden', 'true');
+  return el;
+}
+
+/** Preenche o container com `quantidade` placeholders (substituindo o conteudo). */
+function mostrarSkeletons(container, tipo, quantidade) {
+  if (!container) return;
+  const frag = document.createDocumentFragment();
+  for (let i = 0; i < quantidade; i += 1) frag.appendChild(skeletonItem(tipo));
+  container.replaceChildren(frag);
+}
+
+/** Remove os placeholders de um container, se houver. */
+function removerSkeletons(container) {
+  if (!container) return;
+  container.querySelectorAll('.skeleton').forEach((el) => el.remove());
 }
 
 /* ------------------------------------------------------------------ */
@@ -2478,6 +2695,110 @@ let accountInfo = null;
 /** Momento da ultima consulta: a validade nao muda a cada minuto. */
 let accountFetchedAt = 0;
 const ACCOUNT_REFRESH = 5 * 60 * 1000;
+
+/**
+ * Ultimo resultado da consulta de validade por URL de playlist.
+ *
+ * A lista das Configuracoes mostra a data de expiracao no lugar do endereco do
+ * servidor. A consulta e' feita sob demanda (quando Configuracoes esta em
+ * cena), uma vez por playlist, e reaproveitada por alguns minutos.
+ */
+const playlistContas = new Map(); // url -> { ok, expiresAt, at }
+const playlistContasPromessas = new Map(); // url -> Promise (consulta em voo)
+let validadesTimer = null;
+
+/** Texto da linha de validade de um item da lista de playlists. */
+function textoValidadeConta(estado) {
+  // Enquanto a consulta nao responde, a linha fica vazia (sem texto de espera).
+  if (!estado) return '';
+  // Falha ao consultar: a linha some em vez de mostrar um aviso.
+  if (!estado.ok) return '';
+  const expira = estado.expiresAt ? new Date(estado.expiresAt) : null;
+  if (expira && !Number.isNaN(expira.getTime())) {
+    return `Expira em ${expira.toLocaleDateString('pt-BR')}`;
+  }
+  return 'Ilimitado';
+}
+
+/** Aplica o estado da validade numa linha da lista (oculta quando falhou). */
+function aplicarValidadeNaLinha(linha, estado) {
+  const texto = textoValidadeConta(estado);
+  linha.textContent = texto;
+  linha.hidden = !texto;
+}
+
+/** Repinta as linhas de validade ja' desenhadas para uma playlist. */
+function atualizarValidadeNasLinhas(url) {
+  if (!els.playlistsList) return;
+  const estado = playlistContas.get(url);
+  if (!estado) return;
+  for (const linha of els.playlistsList.querySelectorAll('.pl-validade')) {
+    if (linha.dataset.url === url) aplicarValidadeNaLinha(linha, estado);
+  }
+}
+
+/**
+ * Consulta a validade de uma playlist no servidor (player_api user_info),
+ * guarda o resultado e atualiza a lista. Consultas simultaneas da mesma URL
+ * reaproveitam a mesma promessa.
+ */
+function carregarContaPlaylist(url) {
+  const salvo = playlistContas.get(url);
+  if (salvo && Date.now() - salvo.at < ACCOUNT_REFRESH) return Promise.resolve(salvo);
+  const pendente = playlistContasPromessas.get(url);
+  if (pendente) return pendente;
+  const promessa = api.account(url)
+    .then((dados) => ({
+      ok: Boolean(dados && dados.ok),
+      expiresAt: (dados && dados.expiresAt) || null,
+      at: Date.now(),
+    }))
+    .catch((err) => {
+      // Provedor sem credenciais Xtream (M3U comum) nao tem validade a
+      // mostrar: e' "sem data", nao uma falha passageira.
+      const semCredenciais = /credenciais/i.test((err && err.message) || '');
+      return { ok: semCredenciais, expiresAt: null, at: Date.now() };
+    })
+    .then((estado) => {
+      playlistContas.set(url, estado);
+      playlistContasPromessas.delete(url);
+      atualizarValidadeNasLinhas(url);
+      return estado;
+    });
+  playlistContasPromessas.set(url, promessa);
+  return promessa;
+}
+
+/** Desenha a linha de validade do item (usa o cache ou mostra carregando). */
+function preencherValidadePlaylist(linha, url) {
+  linha.dataset.url = url;
+  aplicarValidadeNaLinha(linha, playlistContas.get(url));
+}
+
+/**
+ * Agenda a consulta das validades visiveis. Espera um instante para nao
+ * disparar pedidos quando a lista e' apenas redesenhada de passagem (durante
+ * a carga de uma playlist, por exemplo) e so' consulta com Configuracoes em
+ * cena.
+ */
+function agendarCargaValidadesPlaylists(atraso = 250) {
+  if (validadesTimer) clearTimeout(validadesTimer);
+  validadesTimer = setTimeout(() => {
+    validadesTimer = null;
+    if (!els.settingsPage || els.settingsPage.hidden) return;
+    // Enquanto uma playlist carrega, espera terminar: a consulta de validade
+    // nao pode virar mais uma conexao em rajada no provedor.
+    if (playlistLoading) {
+      agendarCargaValidadesPlaylists(1000);
+      return;
+    }
+    for (const entrada of readPlaylists()) {
+      const salvo = playlistContas.get(entrada.url);
+      if (salvo && Date.now() - salvo.at < ACCOUNT_REFRESH) continue;
+      carregarContaPlaylist(entrada.url).catch(() => {});
+    }
+  }, atraso);
+}
 
 /**
  * Busca a validade da playlist e escreve no alto da tela inicial.
@@ -2493,13 +2814,23 @@ async function updateAccountInfo({ force = false } = {}) {
     return;
   }
   accountFetchedAt = Date.now();
+  const urlAtiva = readStored(STORE.playlist, '');
   try {
-    accountInfo = await api.account(readStored(STORE.playlist, ''));
+    accountInfo = await api.account(urlAtiva);
   } catch (err) {
     // A validade da conta e' informacao secundaria (nao bloqueia nada): falha
     // nao vai para a tela, mas fica registrada para diagnosticar.
     console.warn('[conta] nao foi possivel consultar a validade:', err && err.message);
     accountInfo = null;
+  }
+  // A mesma consulta alimenta a linha de validade da playlist nas Configuracoes.
+  if (urlAtiva && accountInfo && accountInfo.ok) {
+    playlistContas.set(urlAtiva, {
+      ok: true,
+      expiresAt: accountInfo.expiresAt || null,
+      at: Date.now(),
+    });
+    atualizarValidadeNasLinhas(urlAtiva);
   }
   renderAccountInfo();
 }
@@ -2518,7 +2849,8 @@ function renderVersao() {
     els.homeVersao.hidden = true;
     return;
   }
-  els.homeVersao.textContent = versao;
+  // A tela mostra o "v" junto do numero (v1.2.9), como na tag e na release.
+  els.homeVersao.textContent = `v${String(versao).replace(/^v/i, '')}`;
   els.homeVersao.hidden = false;
 }
 
@@ -2542,7 +2874,7 @@ function renderAccountInfo() {
   if (!accountInfo || !accountInfo.ok) return;
 
   const expira = accountInfo.expiresAt ? new Date(accountInfo.expiresAt) : null;
-  let texto = 'Sem data de expiração.';
+  let texto = 'Ilimitado';
   if (expira && !Number.isNaN(expira.getTime())) {
     texto = expira.toLocaleDateString('pt-BR');
   }
@@ -2562,8 +2894,9 @@ function enterApp(kind) {
   // O clique na aba e uma intencao explicita (nao um recarregamento da
   // pagina): por isso nao restaura o "ultimo canal" aqui.
   skipNextRestore = true;
-  // A barra do topo e compartilhada com as paginas (Playlists, Configuracoes
-  // e a propria tela inicial): escolher uma aba sempre leva para a biblioteca.
+  // A barra do topo e compartilhada com as paginas (Configuracoes, onde
+  // ficam as playlists, e a propria tela inicial): escolher uma aba sempre
+  // leva para a biblioteca.
   if (currentView() !== 'main') showView('main');
   // setKind() ja sabe o que fazer quando a aba e a mesma (Canais abre na
   // primeira categoria, com o primeiro canal tocando; Filmes/Series voltam
@@ -2586,48 +2919,16 @@ function openSettingsView() {
   showView('settings');
 }
 
-/* ---------------- menu do app (canto superior esquerdo) ---------------- */
+/* ---------------- botao "Ajustes" da barra (Configuracoes) ---------------- */
 
-/** Abre/fecha o painel do menu. */
-function alternarMenu(abrir) {
-  const aberto = typeof abrir === 'boolean' ? abrir : els.menuPainel.hidden;
-  els.menuPainel.hidden = !aberto;
-  els.topbarMenu.setAttribute('aria-expanded', String(aberto));
-  if (aberto) {
-    els.menuPainel.querySelector('.menu-item')?.focus();
-  } else if (els.topbarMenu.contains(document.activeElement) === false) {
-    // Quem fechou com o Esc (ou clicando fora) devolve o foco ao botao: sem
-    // isso o teclado fica sem alvo.
-    els.topbarMenu.focus();
+// Abre as Configuracoes; um segundo clique (com elas em cena) volta para a
+// tela de onde o usuario veio, como o Esc.
+els.topbarSettings.addEventListener('click', () => {
+  if (currentView() === 'settings') {
+    showView(previousView === 'settings' ? 'main' : previousView);
+    return;
   }
-}
-
-els.topbarMenu.addEventListener('click', (event) => {
-  event.stopPropagation();
-  alternarMenu();
-});
-
-// Clique fora fecha o painel (o documento escuta o clique inteiro; o clique no
-// botao ja parou a propagacao acima).
-document.addEventListener('click', (event) => {
-  if (els.menuPainel.hidden) return;
-  if (els.topbarMenu.contains(event.target) || els.menuPainel.contains(event.target)) return;
-  alternarMenu(false);
-});
-
-// Esc fecha o painel sem sair da tela.
-document.addEventListener('keydown', (event) => {
-  if (event.key !== 'Escape' || els.menuPainel.hidden) return;
-  alternarMenu(false);
-});
-
-els.menuPainel.querySelectorAll('.menu-item').forEach((botao) => {
-  botao.addEventListener('click', () => {
-    const acao = botao.dataset.action;
-    alternarMenu(false);
-    if (acao === 'playlists') openPlaylistsView();
-    else if (acao === 'settings') openSettingsView();
-  });
+  openSettingsView();
 });
 
 els.backHome.addEventListener('click', () => {
@@ -2774,7 +3075,8 @@ function criarCartaoBusca(item, semLogo, placeholder) {
 
   const poster = document.createElement('span');
   poster.className = 'vod-poster';
-  // Sem iniciais: enquanto a capa nao chega, o CSS mostra um indicador de
+  poster.appendChild(criarPontosCarregando());
+  // Sem iniciais: enquanto a capa nao chega, o CSS mostra os tres pontos de
   // carregamento no lugar do poster.
   marcarCapaCarregando(poster);
   const logo = semLogo ? '' : item.logo;
@@ -3084,6 +3386,12 @@ async function carregarBusca(chave, tipo, generation) {
         ? dedupePorTitulo(recebidos).slice(0, BUSCA_PREVIA[chave])
         : recebidos;
 
+      // A primeira pagina de cada tipo substitui o placeholder (as
+      // seguintes, com termo, so acrescentam).
+      if (chave === 'channels') removerSkeletons(els.vodChannels);
+      else if (chave === 'movies') removerSkeletons(els.vodMovies);
+      else removerSkeletons(els.vodSeries);
+
       // Desenha a pagina recebida.
       if (chave === 'channels') {
         if (st.previa) {
@@ -3167,7 +3475,24 @@ function limparResultadosDaBusca() {
  * Mostra (ou esconde) as secoes da pagina de pesquisa conforme o que foi
  * desenhado.
  */
+/**
+ * Skeletons da busca: as tres secoes ficam visiveis, preenchidas com
+ * placeholders animados, ate' a primeira resposta chegar. So aparecem
+ * enquanto a busca roda; somem junto com os resultados.
+ */
+function mostrarSkeletonsBusca() {
+  mostrarSkeletons(els.vodChannels, 'row', 8);
+  mostrarSkeletons(els.vodMovies, 'card', 10);
+  mostrarSkeletons(els.vodSeries, 'card', 10);
+  els.vodChannelsSection.hidden = false;
+  els.vodMoviesSection.hidden = false;
+  els.vodSeriesSection.hidden = false;
+}
+
 function atualizarEstadoDaBusca() {
+  removerSkeletons(els.vodChannels);
+  removerSkeletons(els.vodMovies);
+  removerSkeletons(els.vodSeries);
   const canais = els.vodChannels.children.length;
   const filmes = els.vodMovies.children.length;
   const series = els.vodSeries.children.length;
@@ -3178,7 +3503,7 @@ function atualizarEstadoDaBusca() {
   if (!canais && !filmes && !series) {
     els.vodEmpty.textContent = buscaVodTerm
       ? 'Nenhum resultado encontrado.'
-      : 'Nada para mostrar — carregue a playlist em Playlists.';
+      : 'Nada para mostrar — carregue a playlist em Configurações.';
   }
   for (const [chave] of TIPOS_BUSCA) atualizarContagensBusca(chave);
 }
@@ -3237,6 +3562,9 @@ async function runVodSearch(query) {
     st.vistos.limpa();
   }
   limparResultadosDaBusca();
+  // Placeholders imediatos: as secoes ficam visiveis com os esqueletos
+  // enquanto o servidor responde (somem quando os resultados chegam).
+  mostrarSkeletonsBusca();
   for (const [chave] of TIPOS_BUSCA) atualizarContagensBusca(chave);
   // Sem termo a pagina mostra a previa: as faixas dividem a largura da linha
   // e NAO tem barra de deslizamento. Com termo, os cartoes tem largura fixa
@@ -3253,6 +3581,9 @@ async function runVodSearch(query) {
     if (generation !== vodSearchGeneration) return;
     const falhas = TIPOS_BUSCA.map(([chave]) => buscaEstado[chave].erro).filter(Boolean);
     if (falhas.length) {
+      removerSkeletons(els.vodChannels);
+      removerSkeletons(els.vodMovies);
+      removerSkeletons(els.vodSeries);
       const desenhados = els.vodChannels.children.length
         + els.vodMovies.children.length
         + els.vodSeries.children.length;
@@ -3262,7 +3593,7 @@ async function runVodSearch(query) {
         els.vodSeriesSection.hidden = true;
         els.vodEmpty.hidden = false;
         els.vodEmpty.textContent = falhas[0].status === 409
-          ? 'Nenhuma playlist carregada no servidor — carregue-a em Playlists.'
+          ? 'Adicione uma playlist para começar a assistir.'
           : (falhas[0].message || 'Não foi possível buscar agora. Tente de novo.');
         return;
       }
@@ -3275,12 +3606,15 @@ async function runVodSearch(query) {
     atualizarEstadoDaBusca();
   } catch (error) {
     if (generation !== vodSearchGeneration) return;
+    removerSkeletons(els.vodChannels);
+    removerSkeletons(els.vodMovies);
+    removerSkeletons(els.vodSeries);
     els.vodChannelsSection.hidden = true;
     els.vodMoviesSection.hidden = true;
     els.vodSeriesSection.hidden = true;
     els.vodEmpty.hidden = false;
     els.vodEmpty.textContent = error.status === 409
-      ? 'Nenhuma playlist carregada no servidor — carregue-a em Playlists.'
+      ? 'Adicione uma playlist para começar a assistir.'
       : error.message;
   }
 }
@@ -3301,52 +3635,42 @@ function sincronizarBotaoBusca(aberto) {
 }
 
 /**
- * Mede o quanto a barra de busca abre.
+ * Mede a largura da barra de busca centralizada e o recuo da lupa.
  *
- * A barra do topo e'Netflix: a lupa fica a esquerda e, quando a busca abre,
- * ela recua para a esquerda enquanto o campo cresce para a direita. O
- * `--busca-recuo` e' esse recuo da lupa; o `--busca-largura` e' a largura
- * final do campo.
- *
- * As duas medidas sao em pixels (e nao em `calc()` com porcentagem) porque o
- * navegador so interpola a largura quando os dois lados da transacao sao
- * numeros — com porcentagem a barra simplesmente saltaria para o tamanho
- * final, sem animacao.
+ * A largura e' calculada em pixels para a transicao animar de verdade. A barra
+ * abre do centro para os dois lados ate a largura calculada. O `--busca-recuo`
+ * e' quanto a lupa (que vira a seta de "voltar") desliza para a esquerda para
+ * ficar logo a esquerda da barra, com um espaco — via `transform`, entao o
+ * movimento anima suave sem pular o fluxo.
  */
 function medirBarraBusca() {
   const centro = els.topbarCenter;
-  if (!centro) return;
+  if (!centro || !els.topbarLupa) return;
   const centroBox = centro.getBoundingClientRect();
-  // Onde termina a aba "Series": e' a borda que a barra precisa alcancar.
-  // (Sem as abas na tela — a pagina de Configuracoes, por exemplo — vale a
-  // borda da navegacao.)
-  const ultimo = els.libTabs[els.libTabs.length - 1];
-  const caixaAba = ultimo ? ultimo.getBoundingClientRect() : null;
-  const fimAba = caixaAba && caixaAba.width
-    ? caixaAba.right
-    : els.topbarNav.getBoundingClientRect().right;
-  const fimSeries = fimAba - centroBox.left;
-  // O espaco livre de cada lado. A esquerda e' ate o botao de menu; a direita
-  // era ate a marca (a logo que ficava no canto). A marca saiu — aquele canto
-  // agora e' reserva dos botoes da janela no app de mesa —, entao o limite
-  // passa a ser a borda da barra menos essa reserva. Sem ela a barra de busca
-  // passaria por baixo dos botoes de minimizar/maximizar/fechar.
-  const reservaBotoes = document.body.classList.contains('nox-desktop') ? 150 : 0;
-  const barraBox = els.topbar.getBoundingClientRect();
-  const limiteDireito = barraBox.right - centroBox.left - reservaBotoes - 12;
-  const menu = els.topbar.querySelector('.topbar-start');
-  const limiteEsquerdo = centroBox.left - (menu ? menu.getBoundingClientRect().right : 0) - 8;
-  const espacoDireito = Math.max(0, limiteDireito - fimSeries);
-  const espacoEsquerdo = Math.max(0, limiteEsquerdo);
-  // O recuo da lupa: a barra abre dos dois lados (a lupa para a esquerda e a
-  // borda direita passa de "Series"), entao o recuo vale o menor dos espacos
-  // — e nunca passa de 120px, para a barra nao virar um monstro.
-  const recuo = Math.max(0, Math.min(120, Math.round(Math.min(espacoEsquerdo, espacoDireito))));
-  // A borda direita final da barra. O campo recua `recuo` (ele acompanha a
-  // lupa), entao a largura e' a distancia ate a borda mais esse recuo.
-  const bordaDireita = Math.min(fimSeries + recuo, limiteDireito);
+  // A barra fica do tamanho do grupo central (topbar-center) mais 15px de cada
+  // lado (+30px no total), centralizada no mesmo ponto.
+  const largura = Math.round(centroBox.width) + 30;
+
+  // Recuo da lupa: ela desliza para a esquerda ate parar logo a esquerda da
+  // barra (com 8px de espaco). Calculado pela geometria do grupo central, sem
+  // depender da posicao atual da lupa (que pode ja' estar transformada quando a
+  // busca esta aberta): a posicao natural dela e' a borda esquerda do grupo
+  // central, e o recuo atual e' somado de volta quando a busca ja' esta aberta.
+  const buscando = els.topbar.classList.contains('buscando');
+  const recuoAtual = buscando
+    ? (parseFloat(getComputedStyle(centro).getPropertyValue('--busca-recuo')) || 0)
+    : 0;
+  const lupaBox = els.topbarLupa.getBoundingClientRect();
+  const lupaNaturalEsq = lupaBox.left + recuoAtual;
+  const lupaLateral = lupaBox.width || 38;
+  // A barra e' centralizada no grupo: borda esquerda = meio do grupo - largura/2.
+  const centroMeio = centroBox.left + centroBox.width / 2;
+  const barraEsq = centroMeio - largura / 2;
+  // A lupa para com a borda direita 8px a esquerda da borda esquerda da barra.
+  const recuo = Math.max(0, Math.round(lupaNaturalEsq - (barraEsq - lupaLateral - 8)));
+
   centro.style.setProperty('--busca-recuo', `${recuo}px`);
-  centro.style.setProperty('--busca-largura', `${Math.round(Math.max(0, bordaDireita - 46 + recuo))}px`);
+  centro.style.setProperty('--busca-largura', `${largura}px`);
 }
 
 /**
@@ -3390,6 +3714,7 @@ function recolherBusca() {
   if (state.query) {
     state.query = '';
     updateSearchPlaceholder();
+    atualizarCabecalhoLista();
     // A biblioteca em cena volta a mostrar a categoria escolhida.
     if (!els.mainUi.hidden && !els.mainLayout.hidden) loadChannels({ reset: true });
   }
@@ -3766,12 +4091,12 @@ function aplicarCategoriasOcultas(kind) {
 
 /* --- controles da pagina de configuracoes --- */
 
-// Cada card e' um accordion, e a area de clique depende do estado:
-//  - FECHADO: o cartao INTEIRO abre. Nao ha nada interativo dentro dele, entao
-//    qualquer clique serve — a area de clique e grande, nao so o titulo.
-//  - ABERTO: apenas o CABECALHO fecha. O corpo tem campos, botoes e formularios
-//    (PIN, marcar categorias, limpar historico): um clique la dentro nao pode
-//    recolher o cartao no meio de um ajuste.
+// Cada card e' um accordion, e TODO o espaco vazio do cartao e' clicavel,
+// aberto ou fechado: margens, vaos e o cabecalho alternam o cartao — nao so o
+// titulo. A unica excecao sao os controles do corpo aberto (campos, botoes e
+// formularios: PIN, marcar categorias, limpar historico): um clique neles
+// executa a acao e nao pode recolher o cartao no meio de um ajuste.
+const CONTROLES_DO_CARD = 'button, a, input, select, textarea, label';
 els.settingsPage.addEventListener('click', (event) => {
   const card = event.target.closest('.card');
   if (!card || !els.settingsPage.contains(card)) return;
@@ -3780,16 +4105,45 @@ els.settingsPage.addEventListener('click', (event) => {
   const corpo = document.getElementById(botao.getAttribute('aria-controls'));
   if (!corpo) return;
   const aberto = botao.getAttribute('aria-expanded') === 'true';
-  // Clique fora do cabecalho so vale quando o cartao esta fechado.
-  if (aberto && !event.target.closest('.card-head')) return;
+  // Aberto: clique num controle do corpo segue o controle, sem fechar.
+  if (aberto && corpo.contains(event.target) && event.target.closest(CONTROLES_DO_CARD)) return;
   botao.setAttribute('aria-expanded', String(!aberto));
   corpo.hidden = aberto;
 });
 
-// Apaga o historico de cada tipo (canais, filmes ou series).
-els.limparCanais.addEventListener('click', () => { apagarHistorico('live'); });
-els.limparFilmes.addEventListener('click', () => { apagarHistorico('movie'); });
-els.limparSeries.addEventListener('click', () => { apagarHistorico('series'); });
+// Apaga o historico de cada tipo (canais, filmes ou series). E' irreversivel,
+// entao os botoes pedem confirmacao num dialogo antes de apagar.
+const LIMPEZA_TEXTO = {
+  live: {
+    titulo: 'Limpar histórico de canais?',
+    descricao: 'A lista “Visto Recentemente” será apagada em todas as playlists. Não dá para desfazer.',
+    botao: 'Limpar canais',
+  },
+  movie: {
+    titulo: 'Limpar histórico de filmes?',
+    descricao: 'O progresso, os filmes assistidos e a faixa “Continue assistindo” dos filmes serão apagados em todas as playlists. Não dá para desfazer.',
+    botao: 'Limpar filmes',
+  },
+  series: {
+    titulo: 'Limpar histórico de séries?',
+    descricao: 'O progresso, as séries assistidas e a faixa “Continue assistindo” das séries serão apagados em todas as playlists. Não dá para desfazer.',
+    botao: 'Limpar séries',
+  },
+};
+
+/** Pergunta antes de limpar: so apaga depois do "Limpar ..." no dialogo. */
+async function confirmarLimpeza(kind) {
+  const texto = LIMPEZA_TEXTO[kind];
+  if (!texto) return;
+  const confirmado = await pedirConfirmacao(texto);
+  if (!confirmado) return;
+  apagarHistorico(kind);
+  toast('Histórico limpo.');
+}
+
+els.limparCanais.addEventListener('click', () => { confirmarLimpeza('live'); });
+els.limparFilmes.addEventListener('click', () => { confirmarLimpeza('movie'); });
+els.limparSeries.addEventListener('click', () => { confirmarLimpeza('series'); });
 
 // "Ocultar categorias": cada linha abre o dialogo com as categorias da aba.
 els.ocultarLive.addEventListener('click', () => { abrirCategorias('live'); });
@@ -3878,7 +4232,8 @@ function fecharModal(modal) {
 /** O `.app` fica inerte enquanto qualquer dialogo modal estiver aberto. */
 function sincronizarInertDosModais() {
   const aberto = Boolean(els.pinModal && !els.pinModal.hidden)
-    || Boolean(els.catsModal && !els.catsModal.hidden);
+    || Boolean(els.catsModal && !els.catsModal.hidden)
+    || Boolean(els.confirmModal && !els.confirmModal.hidden);
   const app = document.querySelector('.app');
   if (app) app.inert = aberto;
 }
@@ -3914,6 +4269,57 @@ function prenderTabNoModal(modal, event) {
     primeiro.focus();
   }
 }
+
+/* ---------------- confirmacao de acao destrutiva ---------------- */
+
+let confirmDialog = null; // { promise, resolver }
+
+/**
+ * Abre o dialogo de confirmacao e resolve true/false conforme a escolha.
+ *
+ * O foco entra no "Cancelar": um Enter distraido (ou Esc, ou clique no fundo)
+ * cancela a acao, nunca a confirma.
+ *
+ * @param {object} texto {titulo, descricao, botao}
+ * @returns {Promise<boolean>}
+ */
+function pedirConfirmacao(texto) {
+  if (confirmDialog) return confirmDialog.promise;
+  let resolver = null;
+  const promise = new Promise((resolve) => { resolver = resolve; });
+  confirmDialog = { promise, resolver };
+  els.confirmTitulo.textContent = texto.titulo || 'Confirmar';
+  els.confirmDesc.textContent = texto.descricao || '';
+  els.confirmOk.textContent = texto.botao || 'Confirmar';
+  abrirModal(els.confirmModal);
+  els.confirmCancel.focus();
+  return promise;
+}
+
+/** Fecha o dialogo de confirmacao e resolve a promessa. */
+function fecharConfirmacao(resultado) {
+  if (!confirmDialog) return;
+  const { resolver } = confirmDialog;
+  confirmDialog = null;
+  fecharModal(els.confirmModal);
+  resolver(resultado);
+}
+
+els.confirmOk.addEventListener('click', () => fecharConfirmacao(true));
+els.confirmCancel.addEventListener('click', () => fecharConfirmacao(false));
+els.confirmModal.addEventListener('click', (event) => {
+  // Clique no fundo escurecido cancela, como nos outros dialogos.
+  if (event.target === els.confirmModal) fecharConfirmacao(false);
+});
+els.confirmModal.addEventListener('keydown', (event) => {
+  if (event.key === 'Escape') {
+    event.preventDefault();
+    event.stopPropagation();
+    fecharConfirmacao(false);
+    return;
+  }
+  prenderTabNoModal(els.confirmModal, event);
+});
 
 /* Textos do dialogo do PIN: o acesso a uma categoria adulta. */
 const PIN_TEXTO_PADRAO = {
@@ -4057,11 +4463,11 @@ els.parentalForm.addEventListener('submit', async (event) => {
 });
 
 /* ------------------------------------------------------------------ */
-/* pagina de playlists (varios provedores M3U)                          */
+/* playlists (varios provedores M3U), dentro das Configuracoes          */
 /* ------------------------------------------------------------------ */
 
 /**
- * Id da playlist que esta em edicao na pagina "Playlists" (vazio = nenhuma).
+ * Id da playlist que esta em edicao na lista (vazio = nenhuma).
  *
  * A edicao acontece na propria linha da lista: o item vira o formulario
  * (nome + URL) enquanto o usuario edita.
@@ -4096,16 +4502,6 @@ function playlistName(entrada) {
   }
 }
 
-/** URL sem a query string: as credenciais do provedor nao vao para a tela. */
-function playlistUrlResumo(url) {
-  try {
-    const u = new URL(url);
-    return `${u.host}${u.pathname}`;
-  } catch {
-    return url;
-  }
-}
-
 /**
  * EPG derivado da URL da playlist (Xtream: get.php vira xmltv.php).
  *
@@ -4121,6 +4517,72 @@ function derivarEpgUrl(url) {
   } catch {
     return '';
   }
+}
+
+/**
+ * Le uma URL http/https. Sem esquema, usa o esquema padrao informado (ou
+ * devolve null quando nao ha padrao).
+ *
+ * @param {string} raw texto digitado
+ * @param {string} [esquemaPadrao] ex.: 'http://' para o servidor Xtream
+ * @returns {URL|null}
+ */
+function lerUrlHttp(raw, esquemaPadrao = '') {
+  let texto = String(raw || '').trim();
+  if (!texto) return null;
+  if (!/^[a-z][a-z0-9+.-]*:\/\//i.test(texto)) {
+    if (!esquemaPadrao) return null;
+    texto = esquemaPadrao + texto;
+  }
+  try {
+    const u = new URL(texto);
+    if (u.protocol !== 'http:' && u.protocol !== 'https:') return null;
+    return u;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Monta a URL M3U (get.php) de um provedor Xtream a partir dos dados que o
+ * usuario informou. O resto do app ja' entende get.php: o parser de M3U, a
+ * API player_api.php e o EPG derivado (xmltv.php) saem dessa mesma URL.
+ *
+ * @param {string} servidor endereco do painel (ex.: http://host:8080)
+ * @param {string} usuario usuario do Xtream
+ * @param {string} senha senha do Xtream
+ * @returns {string} a URL ou '' quando os dados sao invalidos
+ */
+function montarUrlXtream(servidor, usuario, senha) {
+  const u = lerUrlHttp(servidor, 'http://');
+  const user = String(usuario || '').trim();
+  const pass = String(senha || '').trim();
+  if (!u || !user || !pass) return '';
+  // Se o usuario colar o endereco completo de um painel (get.php,
+  // player_api.php...), ficamos so' com a base antes do endpoint.
+  const caminho = u.pathname
+    .replace(/\/(?:get|player_api|xmltv)\.php$/i, '')
+    .replace(/\/+$/, '');
+  const base = `${u.protocol}//${u.host}${caminho}`;
+  const url = new URL(`${base}/get.php`);
+  url.searchParams.set('username', user);
+  url.searchParams.set('password', pass);
+  url.searchParams.set('type', 'm3u_plus');
+  return url.toString();
+}
+
+/**
+ * Resolve o EPG de uma playlist: usa a URL informada (opcional) ou deriva o
+ * xmltv.php quando a playlist e' um get.php do Xtream.
+ *
+ * @returns {{ok: boolean, url: string}} ok=false quando a URL do EPG e' invalida
+ */
+function resolverEpgUrl(playlistUrl, epgInformado) {
+  const texto = String(epgInformado || '').trim();
+  if (!texto) return { ok: true, url: derivarEpgUrl(playlistUrl) };
+  const u = lerUrlHttp(texto, 'https://');
+  if (!u) return { ok: false, url: '' };
+  return { ok: true, url: u.toString() };
 }
 
 /**
@@ -4177,13 +4639,11 @@ function renderPlaylists() {
     const nome = document.createElement('span');
     nome.className = 'pl-name';
     nome.textContent = playlistName(entrada);
-    const resumo = document.createElement('span');
-    resumo.className = 'pl-url';
-    resumo.textContent = playlistUrlResumo(entrada.url);
-    const estado = document.createElement('span');
-    estado.className = 'pl-state';
-    estado.textContent = emUso ? 'Em uso' : '';
-    info.append(nome, resumo, estado);
+    // No lugar do endereco do servidor, a data de expiracao da assinatura.
+    const validade = document.createElement('span');
+    validade.className = 'pl-validade';
+    preencherValidadePlaylist(validade, entrada.url);
+    info.append(nome, validade);
 
     const acoes = document.createElement('div');
     acoes.className = 'pl-actions';
@@ -4227,6 +4687,14 @@ function renderPlaylists() {
     acoes.append(editar, remover);
 
     item.append(info, acoes);
+    // O espaco vazio do cartao (entre o nome/URL e os botoes de acao) tambem
+    // seleciona a playlist. O clique so vale quando cai DIRETO no cartao: os
+    // botoes de acao e a propria `.pl-info` tratam o proprio clique (e o clique
+    // neles nao borbulha pra ca como "espaco vazio").
+    item.addEventListener('click', (event) => {
+      if (event.target !== item) return;
+      selecionar();
+    });
     els.playlistsList.appendChild(item);
   }
 
@@ -4234,9 +4702,10 @@ function renderPlaylists() {
   if (!lista.length) {
     const vazio = document.createElement('li');
     vazio.className = 'pl-empty';
-    vazio.textContent = 'Nenhuma playlist salva. Use “Adicionar playlist” para começar.';
+    vazio.textContent = 'Adicione uma playlist.';
     els.playlistsList.appendChild(vazio);
   }
+  if (lista.length) agendarCargaValidadesPlaylists();
 }
 
 /** Icone em SVG (o mesmo desenho de traço dos botoes do app). */
@@ -4270,7 +4739,9 @@ function formularioEdicaoPlaylist(entrada) {
   nome.type = 'text';
   nome.className = 'pl-edit-nome';
   nome.value = entrada.name || '';
-  nome.placeholder = 'Nome (opcional)';
+  nome.placeholder = 'Nome do provedor';
+  nome.required = true;
+  nome.setAttribute('aria-required', 'true');
   nome.setAttribute('aria-label', 'Nome da playlist');
 
   const url = document.createElement('input');
@@ -4322,13 +4793,18 @@ function cancelarEdicaoPlaylist() {
  * Grava a edicao de uma playlist salva.
  *
  * @param {string} id id da entrada
- * @param {string} nome novo nome (opcional)
+ * @param {string} nome novo nome (obrigatorio)
  * @param {string} url nova URL da playlist M3U
  */
 function salvarEdicaoPlaylist(id, nome, url) {
   const lista = readPlaylists();
   const alvo = lista.find((p) => p.id === id);
   if (!alvo) return;
+  const nomeLimpo = String(nome || '').trim();
+  if (!nomeLimpo) {
+    toast('Informe um nome para a playlist.', 'error');
+    return;
+  }
   const limpa = String(url || '').trim();
   if (!limpa) {
     toast('Informe a URL da playlist M3U.', 'error');
@@ -4352,10 +4828,16 @@ function salvarEdicaoPlaylist(id, nome, url) {
 
   const urlMudou = limpa !== alvo.url;
   const eraAtiva = readStored(STORE.playlist, '') === alvo.url;
-  alvo.name = String(nome || '').trim();
+  const urlAnterior = alvo.url;
+  alvo.name = nomeLimpo;
   alvo.url = limpa;
-  // A URL trocada invalida o EPG derivado: ele e derivado de novo.
-  if (urlMudou) alvo.epgUrl = derivarEpgUrl(limpa);
+  // A URL trocada invalida o EPG derivado e a validade consultada.
+  if (urlMudou) {
+    alvo.epgUrl = derivarEpgUrl(limpa);
+    playlistContas.delete(urlAnterior);
+    playlistContas.delete(limpa);
+    playlistContasPromessas.delete(limpa);
+  }
   writePlaylists(lista);
   playlistEditando = '';
   renderPlaylists();
@@ -4381,19 +4863,28 @@ async function usarPlaylist(url) {
   beginFreshLoad();
   // Trocar de provider nao pode "restaurar" o canal da playlist anterior.
   skipNextRestore = true;
-  // O EPG segue a playlist e e' baixado JUNTO, na mesma tela de carregamento.
+  // O EPG segue a playlist, mas JA' fora da tela de carregamento: a splash
+  // fecha com a playlist e a grade dos canais preenche sozinha depois.
   const entrada = readPlaylists().find((p) => p.url === url);
   const epgUrl = (entrada && entrada.epgUrl) || derivarEpgUrl(url);
   const epgAtual = readStored(STORE.epg, '');
-  const baixarEpg = epgUrl && epgUrl !== epgAtual;
+  // Playlist sem EPG (o EPG e' opcional): o XMLTV guardado de outra playlist
+  // nao pode continuar valendo.
+  if (!epgUrl && epgAtual) {
+    removeStored(STORE.epg);
+    state.epgLoaded = false;
+  }
+  const baixarEpg = Boolean(epgUrl && epgUrl !== epgAtual);
   // A nova playlist pode ter um EPG diferente: nao tratar o atual como valido
   // ate a carga (ou a leitura do cache de hoje) terminar.
   if (baixarEpg) state.epgLoaded = false;
-  // Reserva a splash para o EPG e so' inicia ele DEPOIS da playlist.
-  const liberarEpg = baixarEpg ? splashReservarEpg() : null;
   const ok = await splashAguardar(loadPlaylist(url));
-  if (liberarEpg) await carregarEpgDepois(epgUrl, liberarEpg);
+  // Em caso de erro a splash ja' esta mostrando o aviso e espera o "Voltar":
+  // esconderSplash nao fecha enquanto houver erro na tela.
   esconderSplash();
+  // O EPG desce DEPOIS da playlist (os dois juntos fazem o provedor devolver o
+  // XMLTV vazio), em segundo plano — sem segurar a splash.
+  if (ok && baixarEpg) carregarEpgDepois(epgUrl).catch(() => {});
   if (!ok) {
     renderPlaylists();
     return false;
@@ -4424,12 +4915,11 @@ async function recarregarPlaylist(url, botao) {
     botao.classList.add('carregando');
   }
   const emUso = readStored(STORE.playlist, '') === url;
-  // EPG e playlist descem juntos na mesma tela de carregamento.
+  // O EPG desce depois da playlist, ja' fora da tela de carregamento.
   const entrada = readPlaylists().find((p) => p.url === url);
   const epgUrl = (entrada && entrada.epgUrl) || derivarEpgUrl(url);
-  // EPG so' depois da playlist (juntos, o provedor devolve o XMLTV vazio).
-  const liberarEpg = epgUrl ? splashReservarEpg() : null;
   let ok = false;
+  let erro = '';
   try {
     if (emUso) {
       // A playlist em uso: o app recarrega o catalogo inteiro.
@@ -4442,20 +4932,32 @@ async function recarregarPlaylist(url, botao) {
     }
   } catch (err) {
     console.warn('[recarga] falhou:', err && err.message);
+    erro = (err && err.message) || '';
     ok = false;
   }
-  if (liberarEpg) await carregarEpgDepois(epgUrl, liberarEpg);
-  // Fecha a splash so aqui: apos playlist E EPG, com sucesso ou falha.
+  // Falha em playlist que nao esta em uso nao passa por loadPlaylist: mostra
+  // o erro na tela de carregamento como nas outras cargas.
+  if (!ok && erro && !splashComErro) mostrarErroSplash(erro);
   esconderSplash();
+  // EPG depois da playlist (os dois juntos fazem o provedor devolver o XMLTV
+  // vazio), em segundo plano — sem segurar a splash.
+  if (ok && epgUrl) carregarEpgDepois(epgUrl).catch(() => {});
   if (botao) {
     botao.disabled = false;
     botao.classList.remove('carregando');
   }
+  // A recarga pode trazer uma validade nova do provedor.
+  playlistContas.delete(url);
+  playlistContasPromessas.delete(url);
   renderPlaylists();
-  toast(
-    ok ? 'Playlist recarregada.' : 'Não foi possível recarregar a playlist.',
-    ok ? 'ok' : 'error',
-  );
+  // Com erro na tela de carregamento o aviso ja' esta la: o toast nao
+  // empurraria ninguem para ver uma mensagem em duplicidade.
+  if (ok || !splashComErro) {
+    toast(
+      ok ? 'Playlist recarregada.' : 'Não foi possível recarregar a playlist.',
+      ok ? 'ok' : 'error',
+    );
+  }
   if (ok) showView('home');
   return ok;
 }
@@ -4475,6 +4977,9 @@ async function recarregarPlaylist(url, botao) {
  */
 async function limparCacheDaPlaylist(url, epgUrl) {
   const epg = epgUrl || derivarEpgUrl(url);
+  // A validade guardada na tela tambem e' do cache: some junto com a playlist.
+  playlistContas.delete(url);
+  playlistContasPromessas.delete(url);
   await api.clearCache({ url, epgUrl: epg }).catch(() => {});
   limparCacheLocalPlaylist(url);
   if (epg && readStored(STORE.epg, '') === epg) {
@@ -4537,11 +5042,17 @@ function resetarEstadoPlaylist() {
  * tudo do provedor (e nao do cache de uma visita anterior) e os dados
  * locais comecam zerados.
  *
- * @param {string} nome nome de exibicao (opcional)
+ * @param {string} nome nome de exibicao (obrigatorio)
  * @param {string} url URL da playlist M3U
+ * @param {string} [epgInformado] URL do EPG (opcional; vazio deriva do Xtream)
  * @returns {Promise<boolean>} true quando a playlist foi salva
  */
-async function salvarPlaylist(nome, url) {
+async function salvarPlaylist(nome, url, epgInformado = '') {
+  const nomeLimpo = String(nome || '').trim();
+  if (!nomeLimpo) {
+    toast('Informe um nome para a playlist.', 'error');
+    return false;
+  }
   const limpa = String(url || '').trim();
   if (!limpa) {
     toast('Informe a URL da playlist M3U.', 'error');
@@ -4558,6 +5069,11 @@ async function salvarPlaylist(nome, url) {
     toast('A URL da playlist precisa ser http ou https.', 'error');
     return false;
   }
+  const epg = resolverEpgUrl(limpa, epgInformado);
+  if (!epg.ok) {
+    toast('URL do EPG inválida.', 'error');
+    return false;
+  }
   const lista = readPlaylists();
   if (lista.some((p) => p.url === limpa)) {
     // Ja esta na lista: nao e' erro — a playlist so precisa ser carregada.
@@ -4566,9 +5082,9 @@ async function salvarPlaylist(nome, url) {
   const entrada = {
     // Id unico mesmo quando duas playlists sao salvas no mesmo instante.
     id: `pl_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`,
-    name: String(nome || '').trim(),
+    name: nomeLimpo,
     url: limpa,
-    epgUrl: derivarEpgUrl(limpa),
+    epgUrl: epg.url,
   };
   lista.push(entrada);
   writePlaylists(lista);
@@ -4619,15 +5135,28 @@ async function removerPlaylist(id) {
 }
 
 /**
+ * Alterna o formulario de adicionar playlist entre M3U (URL) e Xtream
+ * (servidor + usuario + senha). O campo de EPG e' comum aos dois.
+ */
+function definirTipoPlaylistFormulario(tipo) {
+  const xtream = tipo === 'xtream';
+  els.playlistsTipoM3u.setAttribute('aria-pressed', String(!xtream));
+  els.playlistsTipoXtream.setAttribute('aria-pressed', String(xtream));
+  els.playlistsCampoUrl.hidden = xtream;
+  els.playlistsCamposXtream.hidden = !xtream;
+}
+
+/**
  * Abre o formulario de adicionar playlist.
  *
- * O botao do cabecalho da pagina da lugar ao formulario (nome + URL), que
- * ocupa o topo do card "Salvas": assim a acao fica onde a lista aparece, sem
- * empurrar a pagina para outra tela.
+ * O botao "+" do cabecalho do card da lugar ao formulario (nome + URL ou
+ * dados do Xtream + EPG opcional), que ocupa o topo do card: assim a acao
+ * fica onde a lista aparece, sem empurrar a pagina para outra tela.
  */
 function abrirFormularioPlaylist() {
   els.playlistsForm.hidden = false;
   els.playlistsAdd.hidden = true;
+  definirTipoPlaylistFormulario('m3u');
   els.playlistsName.focus();
 }
 
@@ -4637,16 +5166,21 @@ function fecharFormularioPlaylist(devolverFoco = false) {
   els.playlistsForm.hidden = true;
   els.playlistsName.value = '';
   els.playlistsUrl.value = '';
+  els.playlistsServidor.value = '';
+  els.playlistsUsuario.value = '';
+  els.playlistsSenha.value = '';
+  els.playlistsEpg.value = '';
+  definirTipoPlaylistFormulario('m3u');
   els.playlistsAdd.hidden = false;
   if (devolverFoco) els.playlistsAdd.focus();
 }
 
-/** Abre a pagina de playlists (recordando a tela de origem). */
+/** Abre as Configuracoes (onde ficam as playlists), recordando a origem. */
 function openPlaylistsView() {
   const here = currentView();
-  if (here !== 'playlists') previousView = here;
-  showView('playlists');
-  // Entrar na pagina sempre comeca pela lista, nao pelo formulario de add.
+  if (here !== 'settings') previousView = here;
+  showView('settings');
+  // Entrar nas Configuracoes sempre comeca pela lista, nao pelo formulario.
   fecharFormularioPlaylist();
 }
 
@@ -4654,14 +5188,48 @@ function openPlaylistsView() {
 
 els.playlistsAdd.addEventListener('click', () => abrirFormularioPlaylist());
 els.playlistsCancel.addEventListener('click', () => fecharFormularioPlaylist(true));
-
-
+els.playlistsTipoM3u.addEventListener('click', () => definirTipoPlaylistFormulario('m3u'));
+els.playlistsTipoXtream.addEventListener('click', () => definirTipoPlaylistFormulario('xtream'));
 
 els.playlistsForm.addEventListener('submit', async (event) => {
   event.preventDefault();
-  const url = els.playlistsUrl.value.trim();
-  // salvarPlaylist valida a URL e nao duplica uma playlist ja salva.
-  if (!await salvarPlaylist(els.playlistsName.value, url)) return;
+  const xtream = els.playlistsTipoXtream.getAttribute('aria-pressed') === 'true';
+  let url = els.playlistsUrl.value.trim();
+  if (xtream) {
+    const servidor = els.playlistsServidor.value.trim();
+    const usuario = els.playlistsUsuario.value.trim();
+    const senha = els.playlistsSenha.value.trim();
+    if (!servidor) {
+      toast('Informe o servidor do Xtream.', 'error');
+      els.playlistsServidor.focus();
+      return;
+    }
+    if (!usuario) {
+      toast('Informe o usuário do Xtream.', 'error');
+      els.playlistsUsuario.focus();
+      return;
+    }
+    if (!senha) {
+      toast('Informe a senha do Xtream.', 'error');
+      els.playlistsSenha.focus();
+      return;
+    }
+    url = montarUrlXtream(servidor, usuario, senha);
+    if (!url) {
+      toast('Servidor inválido. Use algo como http://servidor.com:8080.', 'error');
+      els.playlistsServidor.focus();
+      return;
+    }
+  }
+  const nome = els.playlistsName.value.trim();
+  if (!nome) {
+    toast('Informe um nome para a playlist.', 'error');
+    els.playlistsName.focus();
+    return;
+  }
+  const epg = els.playlistsEpg.value.trim();
+  // salvarPlaylist valida a URL (e o EPG) e nao duplica uma playlist ja salva.
+  if (!await salvarPlaylist(nome, url, epg)) return;
   fecharFormularioPlaylist();
   // Adicionar e' adicionar e usar: carrega a playlist recem-salva.
   await usarPlaylist(url);
@@ -4682,9 +5250,15 @@ els.playlistsList.addEventListener('submit', (event) => {
   const form = event.target.closest('form.pl-edit');
   if (!form) return;
   event.preventDefault();
+  const nome = form.querySelector('.pl-edit-nome');
+  if (!nome.value.trim()) {
+    toast('Informe um nome para a playlist.', 'error');
+    nome.focus();
+    return;
+  }
   salvarEdicaoPlaylist(
     form.dataset.id,
-    form.querySelector('.pl-edit-nome').value,
+    nome.value,
     form.querySelector('.pl-edit-url').value
   );
 });
@@ -4880,6 +5454,34 @@ function renderGroups() {
     li.appendChild(button);
     els.groups.appendChild(li);
   }
+  atualizarCabecalhoLista();
+}
+
+/**
+ * Titulo do cabecalho do painel.
+ *
+ * Mostra o que esta em cena (categoria, busca ou filtro historico). E' so'
+ * leitura do estado: nao pede nada ao servidor.
+ */
+function atualizarCabecalhoLista() {
+  if (!els.listHeadTitle) return;
+  const kind = KINDS[state.kind] || KINDS.live;
+  let titulo = kind.label;
+  if (state.query) {
+    titulo = 'Resultados da busca';
+  } else if (state.favoritesOnly) {
+    titulo = 'Favoritos';
+  } else if (state.continueOnly) {
+    titulo = 'Continue Assistindo';
+  } else if (state.recentOnly) {
+    titulo = 'Visto Recentemente';
+  } else if (state.group) {
+    const categorias = state.categories[state.kind] || [];
+    const categoria = categorias.find((cat) => cat.key === state.group);
+    if (categoria) titulo = categoria.label;
+  }
+  els.listHeadTitle.textContent = titulo;
+  els.listHeadTitle.title = titulo;
 }
 
 /* ------------------------------------------------------------------ */
@@ -4907,13 +5509,18 @@ async function loadChannels({ reset = false } = {}) {
     state.offset = 0;
     // Trocar de categoria/aba comeca do topo da lista, nao do ponto onde a
     // categoria anterior havia sido deixada pela rolagem.
-    if (els.catalog) els.catalog.scrollTop = 0;
-    if (els.channels) els.channels.scrollTop = 0;
+    if (els.tabView) els.tabView.scrollTop = 0;
     els.empty.hidden = true;
     catalogoBuscaVistos.limpa();
     // Capas agendadas/em retentativa da categoria anterior nao podem
     // continuar pedindo ao provedor nem aplicar a cartoes que sairam da tela.
     cancelarCoversVod();
+    // Skeletons no lugar do vazio: a grade mostra a forma do conteudo
+    // enquanto a primeira pagina chega (so quando nao ha cartoes antigos na
+    // tela — trocar de categoria nao apaga o que ja estava desenhado).
+    if (isVodKind() && els.catalog && !els.catalog.children.length) {
+      mostrarSkeletons(els.catalog, 'card', 18);
+    }
     // Nao apagar a grade aqui: ao trocar de categoria rapidamente a resposta
     // nova pode demorar, e o painel ficava em branco ate' ela chegar. Os
     // cartoes da categoria anterior permanecem ate' os novos chegarem (ou ate'
@@ -5002,6 +5609,7 @@ async function loadChannels({ reset = false } = {}) {
       els.catalog.innerHTML = '';
     }
     state.totalMatches = data.total;
+    if (state.query) atualizarCabecalhoLista();
     const fragment = document.createDocumentFragment();
     // Filmes/series viram catalogo de capas; canais continuam como lista.
     if (isVodKind()) {
@@ -5035,25 +5643,31 @@ async function loadChannels({ reset = false } = {}) {
     // numero de cartoes desenhados, nao o de itens devolvidos.
     const desenhados = isVodKind() ? els.catalog.children.length : data.items.length;
     els.empty.hidden = data.items.length > 0 || desenhados > 0;
-    if (!data.items.length && !desenhados) {
-      if (state.continueOnly) {
-        els.empty.textContent = `Nada para continuar em ${KINDS[state.kind].label.toLowerCase()} ainda. Comece um item e ele aparece aqui.`;
-      } else if (state.favoritesOnly) {
-        els.empty.textContent = data.erroCarregar
-          ? 'Nao foi possivel carregar os favoritos. Verifique a conexao — tente de novo.'
-          : `Nenhum favorito em ${KINDS[state.kind].label.toLowerCase()}. Clique na estrela ao lado de um item.`;
-      } else if (state.recentOnly) {
-        els.empty.textContent = 'Nenhum canal visto ainda. Assiste a um canal e ele aparece aqui.';
-      } else if (!state.group && !state.query) {
-        els.empty.textContent = 'Escolha uma categoria na lista de categorias para ver o conteúdo.';
-      } else {
-        els.empty.textContent = KINDS[state.kind].empty;
+    // Texto do vazio so aparece em Filmes/Series: em Canais o palco vazio ja
+    // tem o proprio icone de TV, sem texto.
+    if (!els.empty.hidden) {
+      els.emptyText.hidden = !isVodKind();
+      if (!els.emptyText.hidden) {
+        if (state.continueOnly) {
+          els.emptyText.textContent = `Nada para continuar em ${KINDS[state.kind].label.toLowerCase()} ainda. Comece um item e ele aparece aqui.`;
+        } else if (state.favoritesOnly) {
+          els.emptyText.textContent = data.erroCarregar
+            ? 'Nao foi possivel carregar os favoritos. Verifique a conexao — tente de novo.'
+            : `Nenhum favorito em ${KINDS[state.kind].label.toLowerCase()}. Clique na estrela ao lado de um item.`;
+        } else if (state.recentOnly) {
+          els.emptyText.textContent = 'Nenhum canal visto ainda. Assiste a um canal e ele aparece aqui.';
+        } else {
+          els.emptyText.textContent = 'Adicione uma playlist para começar a assistir.';
+        }
       }
     }
 
     if (state.epgLoaded) refreshNowBadges();
   } catch (error) {
     if (generation === loadGeneration) toast(error.message, 'error');
+    // Sem mais nada a mostrar (primeira carga falhou): tira os esqueletos
+    // em vez de deixa-los pulsando para sempre.
+    removerSkeletons(els.catalog);
   } finally {
     if (generation === loadGeneration) state.loading = false;
   }
@@ -5081,6 +5695,20 @@ async function loadChannels({ reset = false } = {}) {
  * @param {string} url URL da capa original
  * @returns {string} a URL da capa no tamanho do catalogo
  */
+/** Cria os tres pontos animados do estado "carregando" (tela de abertura e
+ *  cartoes). O CSS so os mostra quando o estado esta ativo. */
+function criarPontosCarregando() {
+  const pontos = document.createElement('span');
+  pontos.className = 'pontos-carregando';
+  pontos.setAttribute('aria-hidden', 'true');
+  for (let i = 0; i < 3; i += 1) {
+    const ponto = document.createElement('span');
+    ponto.className = 'ponto-carregando';
+    pontos.appendChild(ponto);
+  }
+  return pontos;
+}
+
 function marcarCapaCarregando(poster) {
   poster.classList.remove('is-ready', 'is-missing');
   poster.classList.add('is-loading');
@@ -5103,11 +5731,11 @@ function marcarCapaAusente(poster) {
  *
  * Um cartao FORA da tela com `loading="lazy"` nao tem imagem solicitada: o
  * navegador so busca quando ele entra na viewport. Antes esse cartao ficava
- * com o anel girando (`is-loading`) — e como a requisicao nao sai, o anel
- * girava para sempre, dando a impressao de que a capa "nao carrega" (a grade
+ * com os pontos pulsando (`is-loading`) — e como a requisicao nao sai, eles
+ * pulavam para sempre, dando a impressao de que a capa "nao carrega" (a grade
  * inteira parecia travada em carregamento). Sem classe nenhuma, o cartao fica
- * com o placeholder neutro e o anel so aparece quando a imagem e pedida de
- * fato.
+ * com o placeholder neutro e os pontos so aparecem quando a imagem e pedida
+ * de fato.
  */
 function marcarCapaOciosa(poster) {
   poster.classList.remove('is-loading', 'is-ready', 'is-missing');
@@ -5149,8 +5777,9 @@ function buildVodCard(channel, aoClicar = null) {
 
   const poster = document.createElement('span');
   poster.className = 'vod-poster';
-  // Sem iniciais no placeholder: enquanto a capa nao chega, o CSS mostra um
-  // indicador de carregamento. Series SEMPRE esperam a capa da API (o logo da
+  poster.appendChild(criarPontosCarregando());
+  // Sem iniciais no placeholder: enquanto a capa nao chega, o CSS mostra os
+  // tres pontos de carregamento. Series SEMPRE esperam a capa da API (o logo da
   // playlist repete o mesmo poster em series diferentes); filmes usam a M3U
   // ate' a API responder.
   const temCapaDireta = Boolean(channel.logo) && channel.type !== 'series';
@@ -5169,8 +5798,8 @@ function buildVodCard(channel, aoClicar = null) {
     poster.appendChild(img);
   } else {
     // Sem logo na M3U: a API pode trazer a capa (applySeriesCovers). Enquanto
-    // a resposta nao vem, o cartao fica OCIOSO (placeholder neutro, sem anel
-    // girando): se ele estiver fora da tela, a imagem nem foi pedida ainda, e
+    // a resposta nao vem, o cartao fica OCIOSO (placeholder neutro, sem
+    // pontos animados): se ele estiver fora da tela, a imagem nem foi pedida ainda, e
     // mostrar "carregando" ai' e mentira para o usuario.
     marcarCapaOciosa(poster);
   }
@@ -5180,9 +5809,9 @@ function buildVodCard(channel, aoClicar = null) {
   label.textContent = title;
 
   // "Continue Assistindo": barra de progresso sobre a capa e selo do
-  // episodio que ficou pela metade (series). A barra e o percentual vao para
-  // o cartao (e nao para o poster): assim ficam acima do nome, que agora
-  // aparece sobre a capa.
+  // episodio que ficou pela metade (series). A barra e o selo do tempo onde
+  // parou vao para o cartao (e nao para o poster): assim ficam acima do nome,
+  // que agora aparece sobre a capa.
   const progresso = [];
   if (channel.progresso) {
     const pct = progressPercent(channel.progresso.position, channel.progresso.duration);
@@ -5194,10 +5823,17 @@ function buildVodCard(channel, aoClicar = null) {
     barra.appendChild(fill);
     const marca = document.createElement('span');
     marca.className = 'vod-progress-pct';
-    marca.textContent = `${Math.round(pct)}%`;
+    // O selo mostra em que momento a reproducao parou (mm:ss ou h:mm:ss); a
+    // barra ja indica a porcentagem vista. Sem posicao valida, volta ao
+    // percentual para o cartao nao ficar sem selo.
+    const posicao = Number(channel.progresso.position) || 0;
+    marca.textContent = posicao > 0 ? formatClock(posicao) : `${Math.round(pct)}%`;
+    if (posicao > 0) {
+      marca.title = `Parou em ${formatClock(posicao)} (${Math.round(pct)}% assistido)`;
+    }
     progresso.push(barra, marca);
-    // O percentual fica no canto inferior direito: o titulo reserva esse
-    // espaco so nos cartoes que mostram progresso.
+    // O selo fica no canto inferior direito: o titulo reserva esse espaco so
+    // nos cartoes que mostram progresso.
     card.classList.add('has-pct');
   }
   if (channel.epLabel) {
@@ -5355,7 +5991,7 @@ async function applySeriesCovers(carteoes, tentativa = 0) {
           if (tentativa < 2) semCapa.push(card);
           // Sem capa depois de todas as tentativas: o cartao ganha o
           // placeholder de "capa ausente" — assim ele para de parecer
-          // "carregando" (o anel nunca resolveria).
+          // "carregando" (os pontos nunca resolveriam).
           else marcarCapaAusente(poster);
         }
         continue;
@@ -5372,12 +6008,12 @@ async function applySeriesCovers(carteoes, tentativa = 0) {
         img.referrerPolicy = 'no-referrer';
         observarCapaVod(img, poster);
         poster.appendChild(img);
-        // Fora da tela a imagem nem foi pedida: fica ocioso (sem anel girando).
+        // Fora da tela a imagem nem foi pedida: fica ocioso (sem pontos animados).
         if (!visivel) marcarCapaOciosa(poster);
       }
       const alvo = thumbImage(capa);
       if (img.getAttribute('src') === alvo) continue;
-      // O anel so aparece quando a imagem esta sendo buscada de verdade (ou
+      // Os pontos so aparecem quando a imagem esta sendo buscada de verdade (ou
       // seja, o cartao esta na tela). Fora dela, o placeholder neutro basta.
       if (capaEstaVisivel(card)) marcarCapaCarregando(poster);
       else marcarCapaOciosa(poster);
@@ -5395,7 +6031,7 @@ async function applySeriesCovers(carteoes, tentativa = 0) {
       return;
     }
     // Depois de varias tentativas, o placeholder de capa ausente evita que o
-    // cartao fique com o spinner girando para sempre.
+    // cartao fique com os pontos animados para sempre.
     for (const card of semImagem) {
       const poster = card.querySelector('.vod-poster');
       if (poster) marcarCapaAusente(poster);
@@ -5501,7 +6137,6 @@ function toggleFavorite(id, type) {
     toast('Adicionado aos favoritos.', 'ok');
   }
   writeStored(favoritesKey(favoritesScope), [...state.favorites]);
-  els.favToggle.setAttribute('aria-pressed', String(state.favorites.has(state.currentId)));
 
   for (const row of els.channels.children) {
     if (row.dataset.id === id) {
@@ -5576,6 +6211,8 @@ function selectChannel(channel) {
   els.stage.classList.remove('vazia');
 
   const badge = KINDS[channel.type] ? KINDS[channel.type].badge : channel.kind.toUpperCase();
+  // Ponto vermelho de "no ar" ao lado do titulo, so' para canal ao vivo.
+  if (els.nowLiveDot) els.nowLiveDot.hidden = channel.type !== 'live';
   // Filme/serie mostra o titulo sem o ano; canais ao vivo ficam como estao.
   els.nowTitle.textContent = channel.type === 'live'
     ? channel.name
@@ -5592,9 +6229,6 @@ function selectChannel(channel) {
     img.addEventListener('error', () => img.remove());
     els.nowLogo.appendChild(img);
   }
-
-  const isFav = state.favorites.has(channel.id);
-  els.favToggle.setAttribute('aria-pressed', String(isFav));
 
   updateRowSelection();
   const row = els.channels.querySelector(`[data-id="${CSS.escape(channel.id)}"]`);
@@ -6440,18 +7074,8 @@ async function loadEpg(url) {
     return false;
   }
   setStatus('Carregando EPG (XMLTV)...', 'loading');
-  // O EPG tambem informa progresso ao /api/status; enquanto a splash estiver
-  // aberta, o poller mantem a barra acompanhando o download do XMLTV.
-  const splashTimer = setInterval(async () => {
-    try {
-      const status = await api.status(url, 'epg');
-      // Falhas/tentativas do EPG nao aparecem como erro na splash: ele e'
-      // opcional e o provedor as vezes devolve o XMLTV vazio.
-      if (status && (status.state === 'downloading' || status.state === 'parsing')) {
-        atualizarSplashComStatus(status, 'epg');
-      }
-    } catch { /* ignora falha de polling */ }
-  }, 500);
+  // O EPG roda em segundo plano, fora da tela de carregamento: nao ha poller
+  // para a splash aqui.
   try {
     const data = await api.epg(url);
     state.epgLoaded = true;
@@ -6479,8 +7103,6 @@ async function loadEpg(url) {
       els.epgNow.appendChild(aviso);
     }
     return false;
-  } finally {
-    clearInterval(splashTimer);
   }
 }
 
@@ -6608,10 +7230,6 @@ els.libTabs.forEach((button) => {
   });
 });
 
-els.favToggle.addEventListener('click', () => {
-  if (state.currentId) toggleFavorite(state.currentId, state.current && state.current.type);
-});
-
 let searchTimer = null;
 
 /**
@@ -6659,25 +7277,25 @@ els.search.addEventListener('focusout', (event) => {
 /**
  * Rolagem infinita na lista de canais (ou no catalogo de VOD).
  *
- * O container e o proprio alvo da rolagem (overflow-y: auto). Se a listagem
- * ainda couber inteira na tela, nao existe barra de rolagem e o evento
- * "scroll" nunca dispara — nesse caso carregamos a proxima pagina assim
- * mesmo, senao os itens restantes ficariam inacessiveis.
+ * O container e o proprio alvo da rolagem (o .tab-view, que rola o cabecalho
+ * junto com o conteudo). Se a listagem ainda couber inteira na tela, nao
+ * existe barra de rolagem e o evento "scroll" nunca dispara — nesse caso
+ * carregamos a proxima pagina assim mesmo, senao os itens restantes ficariam
+ * inacessiveis.
  */
 function maybeLoadMore() {
   if (state.loading || state.favoritesOnly) return;
   if (state.offset >= state.totalMatches) return;
   // No modo player de VOD o catalogo esta escondido: nao ha o que rolar.
   if (els.mainLayout.classList.contains('playing')) return;
-  const box = isVodKind() ? els.catalog : els.channels;
+  const box = els.tabView;
   const { scrollTop, scrollHeight, clientHeight } = box;
   const nearBottom = scrollTop + clientHeight >= scrollHeight - 300;
   const fitsOnScreen = scrollHeight <= clientHeight + 1;
   if (nearBottom || fitsOnScreen) loadChannels({ reset: false });
 }
 
-els.channels.addEventListener('scroll', maybeLoadMore, { passive: true });
-els.catalog.addEventListener('scroll', maybeLoadMore, { passive: true });
+els.tabView.addEventListener('scroll', maybeLoadMore, { passive: true });
 
 // Volta do player para a pagina de detalhes do item (filmes/series).
 els.backCatalog.addEventListener('click', () => {
@@ -6749,17 +7367,13 @@ document.addEventListener('keydown', (event) => {
       return;
     }
     if (!els.settingsPage.hidden) {
-      showView(previousView === 'settings' ? 'main' : previousView);
-      return;
-    }
-    if (!els.playlistsPage.hidden) {
       // Formulario de adicionar playlist aberto: Esc fecha o formulario
-      // (nao sai da pagina).
+      // (nao sai das Configuracoes).
       if (!els.playlistsForm.hidden) {
         fecharFormularioPlaylist(true);
         return;
       }
-      showView(previousView === 'playlists' ? 'main' : previousView);
+      showView(previousView === 'settings' ? 'main' : previousView);
       return;
     }
     if (typing && target === els.search) {
@@ -6841,34 +7455,28 @@ async function repetirCarga(url, carregar) {
 
 /* Tela de carregamento da abertura --------------------------------- */
 const splash = document.getElementById('splash');
+const splashErro = document.getElementById('splash-erro');
+const splashErroDetalhe = document.getElementById('splash-erro-detalhe');
+const splashVoltar = document.getElementById('splash-voltar');
 let splashInicio = Date.now();
 let splashEncerrado = false;
-// Cargas que precisam terminar antes de fechar a splash: playlist + EPG.
+// Cargas que precisam terminar antes de fechar a splash (playlist).
 let splashPendencias = 0;
-// Qual das duas esta' com a palavra na splash (evita alternar os textos).
-let splashFaseAtiva = 'playlist';
+// Erro na tela de carregamento: a splash so' fecha quando o usuario clicar
+// em "Voltar" (ou por seguranca).
+let splashComErro = false;
+/** Timer de seguranca da splash (cancelado quando ela fecha antes). */
+let splashTimeout = null;
 
-/**
- * Reserva a splash para o EPG antes da playlist comecar, para que a tela nao
- * feche no meio das duas cargas. A carga do EPG so' e' iniciada depois.
- */
-function splashReservarEpg() {
-  let liberar = null;
-  splashAguardar(new Promise((resolve) => { liberar = resolve; }));
-  return () => liberar && liberar();
-}
-
-/** Baixa o EPG depois da playlist e libera a splash quando terminar. */
-async function carregarEpgDepois(url, liberar) {
+/** Baixa o EPG depois da playlist, em segundo plano (fora da splash). */
+async function carregarEpgDepois(url) {
   try {
     const ok = await loadEpg(url);
     if (!ok) await repetirCarga(url, loadEpg).catch(() => {});
-  } finally {
-    liberar();
-  }
+  } catch { /* EPG e' opcional: a grade volta na proxima carga */ }
 }
 
-/** Registra uma carga (EPG) que deve acompanhar a splash ate' o fim. */
+/** Registra uma carga que precisa terminar antes de fechar a splash. */
 function splashAguardar(promise) {
   splashPendencias += 1;
   return promise.finally(() => {
@@ -6877,63 +7485,70 @@ function splashAguardar(promise) {
   });
 }
 
+/**
+ * Seguranca apenas para travamento do servidor: uma playlist grande pode
+ * levar bem mais que alguns segundos para baixar, entao o timeout e' longo.
+ * Em condicoes normais a splash so some quando o download termina.
+ * O timer fica guardado: quando a splash fecha antes, ele e' cancelado em vez
+ * de ficar pendurado por 90 s (fazendo o app chamar esconderSplash a toa).
+ */
+function armarTimeoutSplash() {
+  if (splashTimeout) clearTimeout(splashTimeout);
+  splashTimeout = setTimeout(() => {
+    splashTimeout = null;
+    if (splashEncerrado || splashComErro) return;
+    esconderSplash(true);
+    toast('Tempo esgotado ao carregar a playlist.', 'error');
+  }, 90_000);
+}
+
 /** Mostra a splash de novo (troca/recarga de playlist). */
 function mostrarSplash() {
   if (!splash) return;
   splashInicio = Date.now();
   splashEncerrado = false;
-  splashFaseAtiva = 'playlist';
+  splashComErro = false;
   splash.hidden = false;
-  splash.classList.remove('saindo');
-  const texto = splash.querySelector('.splash-texto');
-  if (texto) texto.textContent = 'Carregando';
-  splash.querySelector('.splash-barra')?.setAttribute('aria-valuenow', '0');
-  splash.querySelector('.splash-barra-fill')?.classList.add('indeterminado');
+  splash.classList.remove('saindo', 'erro');
+  splash.setAttribute('aria-label', 'Carregando Nox Player');
+  if (splashErro) splashErro.hidden = true;
+  if (splashErroDetalhe) splashErroDetalhe.textContent = '';
+  if (splashVoltar) splashVoltar.hidden = true;
+  armarTimeoutSplash();
 }
 
 /**
- * Reflete o progresso real informado pelo servidor (/api/status) na splash.
- * `bytes/total` vem do download; quando o servidor ainda nao sabe o total
- * (ou esta indexando), a barra fica indeterminada e so o texto avanca.
+ * Troca os pontos pelo aviso de erro na propria tela de carregamento: o
+ * usuario ve' o motivo da falha sem precisar esperar a splash sumir.
  */
-function atualizarSplashComStatus(status, origem = 'playlist') {
-  if (!splash || splash.hidden || splashEncerrado || !status) return;
-  // Playlist tem prioridade ate' terminar; so' entao o EPG assume o texto.
-  if (origem !== splashFaseAtiva) return;
-  const barra = splash.querySelector('.splash-barra');
-  const fill = splash.querySelector('.splash-barra-fill');
-  const texto = splash.querySelector('.splash-texto');
-
-  const total = Number(status.total) || 0;
-  const bytes = Number(status.bytes) || 0;
-  if (status.state === 'downloading' && total > 0) {
-    const pct = Math.max(0, Math.min(99, Math.round((bytes / total) * 100)));
-    if (fill) {
-      fill.classList.remove('indeterminado');
-      fill.style.width = `${pct}%`;
-    }
-    if (barra) barra.setAttribute('aria-valuenow', String(pct));
-  } else if (status.state === 'ready') {
-    if (fill) {
-      fill.classList.remove('indeterminado');
-      fill.style.width = '100%';
-    }
-    if (barra) barra.setAttribute('aria-valuenow', '100');
-  } else {
-    if (fill) fill.classList.add('indeterminado');
+function mostrarErroSplash(mensagem) {
+  if (!splash) return;
+  // A splash ja' foi fechada (timeout de seguranca): o erro fica no toast.
+  if (splashEncerrado || splash.hidden) return;
+  splashComErro = true;
+  splash.classList.add('erro');
+  splash.classList.remove('saindo');
+  if (splashTimeout) {
+    clearTimeout(splashTimeout);
+    splashTimeout = null;
   }
-  if (texto && status.message) texto.textContent = status.message;
+  if (splashErroDetalhe) splashErroDetalhe.textContent = String(mensagem || '').trim();
+  if (splashErro) splashErro.hidden = false;
+  if (splashVoltar) {
+    splashVoltar.hidden = false;
+    splashVoltar.focus({ preventScroll: true });
+  }
 }
-
-/** Timer de seguranca da splash (cancelado quando ela fecha antes). */
-let splashTimeout = null;
 
 /** Esconde a splash com um minimo de visibilidade e um fade curto. */
 function esconderSplash(forcar = false) {
   if (splashEncerrado || !splash) return;
-  // Enquanto o EPG estiver baixando, a splash continua (as duas cargas vao
-  // juntas). O timeout de seguranca pode forcar o fechamento.
+  // Enquanto houver carga pendente (playlist), a splash continua. O timeout
+  // de seguranca pode forcar o fechamento.
   if (splashPendencias > 0 && !forcar) return;
+  // Com erro na tela, a splash espera o usuario clicar em "Voltar".
+  if (splashComErro && !forcar) return;
+  splashComErro = false;
   splashEncerrado = true;
   // A splash fechou: o timer de seguranca nao tem mais o que fazer.
   if (splashTimeout) {
@@ -6947,18 +7562,24 @@ function esconderSplash(forcar = false) {
   }, espera);
 }
 
-// Seguranca apenas para travamento do servidor: uma playlist grande pode
-// levar bem mais que alguns segundos para baixar, entao o timeout e' longo.
-// Em condicoes normais a splash so some quando o download termina.
-// O timer fica guardado: quando a splash fecha antes, ele e' cancelado em vez
-// de ficar pendurado por 90 s (fazendo o app chamar esconderSplash a toa).
-splashTimeout = setTimeout(() => esconderSplash(true), 90_000);
+if (splashVoltar) {
+  splashVoltar.addEventListener('click', () => esconderSplash(true));
+}
+
+armarTimeoutSplash();
 
 // Estado do servidor (cache da playlist/EPG sobrevive ao relod da pagina):
 // sincroniza contagens/pill da tela inicial sem disparar download.
 (async () => {
   let epgUrl = '';
-  let liberarEpg = null;
+  const storedUrl = readStored(STORE.playlist, '');
+  // O EPG da playlist ativa: o que ficou salvo nela (personalizado ou derivado
+  // do Xtream). Sem a entrada na lista (navegador antigo), usa o ultimo EPG
+  // guardado ou deriva da URL.
+  const entradaAtiva = storedUrl ? readPlaylists().find((p) => p.url === storedUrl) : null;
+  epgUrl = entradaAtiva
+    ? (entradaAtiva.epgUrl || derivarEpgUrl(storedUrl))
+    : (readStored(STORE.epg, '') || derivarEpgUrl(storedUrl));
   try {
     const health = await api.health();
     if (health.playlistTypes) state.typeCounts = health.playlistTypes;
@@ -6967,21 +7588,16 @@ splashTimeout = setTimeout(() => esconderSplash(true), 90_000);
 
     // O player NAO tem playlist padrao: o servidor nao sugere nenhuma e o
     // app nao carrega nada por conta propria. Quem escolhe a URL e' o
-    // usuario (pagina "Playlists"); a playlist escolhida fica guardada no
+    // usuario (em Configuracoes); a playlist escolhida fica guardada no
     // navegador e e' recarregada pela propria tela inicial.
     //
-    // O EPG guardado no navegador (derivado da playlist escolhida) ainda e'
-    // carregado: assim a grade dos canais volta sozinha. Sem URL guardada, o
-    // EPG e' derivado da playlist guardada (Xtream) — o mesmo caminho que a
-    // troca de playlist usa.
-    epgUrl = readStored(STORE.epg, '') || derivarEpgUrl(readStored(STORE.playlist, ''));
-    if (epgUrl) liberarEpg = splashReservarEpg();
+    // O EPG desce DEPOIS da playlist e fora da splash (os dois juntos fazem o
+    // provedor devolver o XMLTV vazio).
   } catch { /* servidor ainda subindo: pills mostram estado sob demanda */ }
 
   // Recarga diaria: na primeira abertura do dia a playlist e' buscada de novo.
   // O EPG so' comeca DEPOIS que a playlist termina (os dois juntos fazem o
   // provedor devolver o XMLTV vazio).
-  const storedUrl = readStored(STORE.playlist, '');
   let listaPromise = null;
   if (storedUrl) {
     homePediuPlaylist = true;
@@ -6996,12 +7612,13 @@ splashTimeout = setTimeout(() => esconderSplash(true), 90_000);
   }
   renderHome();
 
-  const finalizar = () => {
-    if (liberarEpg) carregarEpgDepois(epgUrl, liberarEpg).catch(() => {});
-    else esconderSplash();
+  const finalizar = (ok = true) => {
+    // A splash fecha com a playlist; o EPG (se houver) desce depois, fora dela.
+    esconderSplash();
+    if (ok && epgUrl) carregarEpgDepois(epgUrl).catch(() => {});
   };
-  if (listaPromise) listaPromise.finally(finalizar);
-  else finalizar();
+  if (listaPromise) listaPromise.then((ok) => finalizar(ok === true));
+  else finalizar(true);
 })();
 
 // Hook de debug/automacao (util para diagnostico e testes).
@@ -7028,6 +7645,7 @@ if (new URLSearchParams(window.location.search).has('debug')) {
     openPlaylistsView,
     usarPlaylist,
     salvarPlaylist,
+    montarUrlXtream,
     removerPlaylist,
     // Controle dos pais.
     pedirPin,

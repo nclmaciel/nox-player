@@ -55,7 +55,8 @@ tests/              node:test
 
 ## Usando
 
-1. Abra o app e vá em **Playlists → Adicionar playlist**.
+1. Abra o app e clique na **engrenagem** (ao lado de *Séries*) para abrir as
+   Configurações; no card **Playlists**, clique em **+** (Adicionar playlist).
 2. Cole a URL do seu provedor, por exemplo
    `http://meuprovedor.com/get.php?username=USUARIO&password=SENHA&type=m3u_plus`.
 3. **Usar**. A URL (com usuário e senha) fica **somente** no seu computador.

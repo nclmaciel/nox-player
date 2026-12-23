@@ -40,10 +40,20 @@
   <div class="splash" id="splash" role="status" aria-live="polite" aria-label="Carregando Nox Player">
     <div class="splash-conteudo">
       <img class="splash-logo" src="/img/nox.png" alt="Nox Player" />
-      <div class="splash-barra" role="progressbar" aria-label="Progresso do carregamento" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
-        <span class="splash-barra-fill"></span>
+      <!-- Tres pontos subindo e descendo em sequencia (o estado e' lido pelo
+           role="status" e pelo aria-label da splash). -->
+      <div class="pontos-carregando" aria-hidden="true">
+        <span class="ponto-carregando"></span>
+        <span class="ponto-carregando"></span>
+        <span class="ponto-carregando"></span>
       </div>
-      <span class="splash-texto">Carregando</span>
+      <!-- Falha ao carregar a playlist: os pontos saem e o aviso aparece no
+           lugar, sem esconder o erro atras da tela de carregamento. -->
+      <div class="splash-erro" id="splash-erro" role="alert" hidden>
+        <strong class="splash-erro-titulo">Não foi possível carregar a playlist.</strong>
+        <span class="splash-erro-detalhe" id="splash-erro-detalhe"></span>
+      </div>
+      <button type="button" class="btn primary splash-voltar" id="splash-voltar" hidden>Voltar</button>
     </div>
   </div>
 
@@ -57,27 +67,6 @@
          o usuario pedir a busca (clique na lupa ou atalho "/"). Assim a barra
          fica igual em todas as telas, como na referencia. -->
     <header class="topbar compact" id="app-topbar">
-      <!-- Canto superior esquerdo: o menu do app. O que nao e catalogo
-           (playlists e configuracoes) mora aqui, atras de um botao. -->
-      <div class="topbar-start">
-        <button type="button" class="topbar-menu" id="topbar-menu" aria-haspopup="menu" aria-expanded="false" aria-controls="topbar-menu-painel" title="Menu">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" aria-hidden="true">
-            <path d="M4 7h16M4 12h16M4 17h16" />
-          </svg>
-        </button>
-
-        <div class="menu-painel" id="topbar-menu-painel" role="menu" aria-labelledby="topbar-menu" hidden>
-          <button type="button" role="menuitem" class="menu-item" data-action="playlists">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.8 7h8.4M3.8 12h8.4M3.8 17h5.4"/><path d="M15.2 8.6v6.8l5.8-3.4z"/></svg>
-            <span class="menu-rotulo">Playlists</span>
-          </button>
-          <button type="button" role="menuitem" class="menu-item" data-action="settings">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9.671 4.136a2.34 2.34 0 0 1 4.659 0 2.34 2.34 0 0 0 3.319 1.915 2.34 2.34 0 0 1 2.33 4.033 2.34 2.34 0 0 0 0 3.831 2.34 2.34 0 0 1-2.33 4.033 2.34 2.34 0 0 0-3.319 1.915 2.34 2.34 0 0 1-4.659 0 2.34 2.34 0 0 0-3.32-1.915 2.34 2.34 0 0 1-2.33-4.033 2.34 2.34 0 0 0 0-3.831A2.34 2.34 0 0 1 6.35 6.051a2.34 2.34 0 0 0 3.319-1.915"/><circle cx="12" cy="12" r="3"/></svg>
-            <span class="menu-rotulo">Configurações</span>
-          </button>
-        </div>
-      </div>
-
       <div class="topbar-center">
         <!-- A busca: recolhida, ela e' so a lupa. Quando o usuario clica, a
              barra cresce a partir dela e a lupa vira a seta de "voltar" (que
@@ -117,6 +106,10 @@
             <button type="button" class="lib-tab nav-item" role="tab" data-kind="movie" aria-selected="false" title="VOD de filmes">Filmes</button>
             <button type="button" class="lib-tab nav-item" role="tab" data-kind="series" aria-selected="false" title="VOD de séries">Séries</button>
           </div>
+
+          <!-- O botao "Ajustes", logo a direita de "Series": abre as
+               Configuracoes (onde ficam as playlists e os ajustes do app). -->
+          <button type="button" class="nav-item" id="topbar-settings" title="Ajustes" aria-label="Ajustes" aria-controls="page-settings">Ajustes</button>
         </nav>
       </div>
 
@@ -133,8 +126,8 @@
       <div class="home-coluna" id="home-coluna">
         <!-- Os avisos de tela vazia (sem playlist / carregando). -->
         <div class="home-secoes" id="home-secoes"></div>
-        <!-- As faixas com deslizamento horizontal (Recomendados, Filmes
-             adicionados, Series adicionadas). Montadas pelo app.js. -->
+        <!-- As faixas com deslizamento horizontal (Continue assistindo,
+             Filmes adicionados, Series adicionadas). Montadas pelo app.js. -->
         <div class="home-faixas" id="home-faixas"></div>
         <!-- A validade da playlist fica no rodape da coluna (o que era o
              rodape do launcher), centralizada. -->
@@ -153,9 +146,32 @@
 
         <aside class="panel side-list">
           <div class="tab-view" id="view-channels">
+            <!-- Cabecalho do painel: categoria ativa. Rola junto com a lista/
+                 catalogo (nao fica fixo no topo); no catalogo de VOD aparece
+                 so' com o texto, sem faixa de fundo. -->
+            <div class="panel-head list-head">
+              <h2 class="list-head-title" id="list-head-title">Canais</h2>
+            </div>
             <ul class="channels" id="channels" role="listbox" aria-label="Lista de canais"></ul>
             <div class="catalog" id="catalog" role="listbox" aria-label="Catálogo de filmes e séries" hidden></div>
-            <p class="empty" id="empty" hidden>Nenhum canal encontrado.</p>
+            <div class="empty" id="empty" hidden>
+              <!-- Icones do vazio no catalogo: claquete para Filmes, TV para
+                   Series (em Canais o palco ja' tem o proprio icone de TV). -->
+              <svg class="empty-icone empty-icone-movie" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">
+                <path d="M20.2 6 3 11l-.9-2.4c-.3-1.1.3-2.2 1.3-2.5l13.5-4c1.1-.3 2.2.3 2.5 1.3Z"></path>
+                <path d="m6.2 5.3 3.1 3.9"></path>
+                <path d="m12.4 3.4 3.1 4"></path>
+                <path d="M3 11h18v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"></path>
+              </svg>
+              <svg class="empty-icone empty-icone-series" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">
+                <rect x="3" y="5" width="18" height="14" rx="2"></rect>
+                <path d="M7 9h10"></path>
+                <path d="M7 12h10"></path>
+                <path d="M7 15h6"></path>
+                <path d="M15 13.5v3l2.5-1.5-2.5-1.5Z" fill="currentColor" stroke="none"></path>
+              </svg>
+              <span class="empty-texto" id="empty-texto">Adicione uma playlist para começar a assistir</span>
+            </div>
           </div>
         </aside>
 
@@ -196,6 +212,15 @@
         </section>
 
         <section class="stage" id="stage">
+          <!-- Estado vazio do palco: convite discreto em vez de um buraco preto. -->
+          <div class="stage-vazio" id="stage-vazio">
+            <svg class="stage-vazio-icone" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">
+              <rect x="2.5" y="6.5" width="19" height="13" rx="2.5"></rect>
+              <path d="M8 3l4 3 4-3"></path>
+            </svg>
+            <p class="stage-vazio-titulo">Adicione uma playlist para começar a assistir.</p>
+          </div>
+
           <div class="stage-bar" id="stage-bar" hidden>
             <button type="button" class="btn ghost" id="back-catalog" title="Voltar ao catálogo">← Catálogo</button>
           </div>
@@ -214,12 +239,12 @@
             <div class="now-head">
               <div class="now-logo" id="now-logo" aria-hidden="true">TV</div>
               <div class="now-title">
-                <h2 id="now-title">Nenhum canal selecionado</h2>
+                <div class="now-title-row">
+                  <span class="now-live-dot" id="now-live-dot" aria-hidden="true" hidden></span>
+                  <h2 id="now-title">Nenhum canal selecionado</h2>
+                </div>
                 <p class="muted" id="now-group">Abra uma biblioteca e selecione um item</p>
               </div>
-              <button type="button" class="btn icon" id="fav-toggle" title="Favoritar canal" aria-pressed="false">
-                <svg class="star-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M12 2.5l2.29 6.34 6.75.22-5.33 4.15 1.87 6.48L12 15.9l-5.58 3.79 1.87-6.48-5.33-4.15 6.75-.22z"/></svg>
-              </button>
             </div>
           </div>
 
@@ -237,13 +262,61 @@
 
       <section class="page-settings" id="page-settings" hidden>
         <div class="settings-wrap">
-          <div class="settings-head">
-            <div>
-              <h2>Configurações</h2>
-            </div>
-          </div>
-
           <div class="settings-grid">
+            <!-- As playlists moram aqui dentro: o botao "+" fica no canto
+                 direito do titulo do card e da lugar ao formulario (M3U ou
+                 Xtream + EPG opcional) no topo; abaixo fica a lista das
+                 salvas. Os campos ficam um embaixo do outro. -->
+            <div class="card card-playlists">
+              <div class="card-head card-head-acoes">
+                <h3>Playlists</h3>
+                <button type="button" class="btn primary" id="playlists-add" aria-label="Adicionar playlist" title="Adicionar playlist"><span aria-hidden="true">+</span></button>
+              </div>
+              <form class="pl-add" id="playlists-form" autocomplete="off" hidden>
+                <div class="pl-tipo" role="group" aria-label="Tipo de playlist">
+                  <button type="button" class="chip" id="playlists-tipo-m3u" data-tipo="m3u" aria-pressed="true">M3U</button>
+                  <button type="button" class="chip" id="playlists-tipo-xtream" data-tipo="xtream" aria-pressed="false">Xtream</button>
+                </div>
+                <div class="field">
+                  <label for="playlists-name">Nome</label>
+                  <input id="playlists-name" name="playlists-name" type="text" spellcheck="false"
+                         required aria-required="true" placeholder="Meu provedor" />
+                </div>
+                <div class="field" id="playlists-campo-url">
+                  <label for="playlists-url">URL da playlist</label>
+                  <input id="playlists-url" name="playlists-url" type="text" inputmode="url" spellcheck="false"
+                         placeholder="https://servidor.com/get.php?username=...&type=m3u_plus" />
+                </div>
+                <div class="pl-campos-xtream" id="playlists-campos-xtream" hidden>
+                  <div class="field">
+                    <label for="playlists-servidor">Servidor</label>
+                    <input id="playlists-servidor" name="playlists-servidor" type="text" inputmode="url" spellcheck="false"
+                           placeholder="http://servidor.com:8080" />
+                  </div>
+                  <div class="field">
+                    <label for="playlists-usuario">Usuário</label>
+                    <input id="playlists-usuario" name="playlists-usuario" type="text" spellcheck="false"
+                           autocomplete="off" placeholder="Usuário do Xtream" />
+                  </div>
+                  <div class="field">
+                    <label for="playlists-senha">Senha</label>
+                    <input id="playlists-senha" name="playlists-senha" type="password" spellcheck="false"
+                           autocomplete="off" placeholder="Senha do Xtream" />
+                  </div>
+                </div>
+                <div class="field">
+                  <label for="playlists-epg">EPG (opcional)</label>
+                  <input id="playlists-epg" name="playlists-epg" type="text" inputmode="url" spellcheck="false"
+                         placeholder="https://servidor.com/xmltv.php?username=...&password=..." />
+                </div>
+                <div class="btn-row">
+                  <button type="submit" class="btn primary">Adicionar</button>
+                  <button type="button" class="btn ghost" id="playlists-cancel">Cancelar</button>
+                </div>
+              </form>
+              <ul class="pl-list" id="playlists-list"></ul>
+            </div>
+
             <div class="card">
               <button type="button" class="card-head card-toggle" aria-expanded="false" aria-controls="cfg-categorias">
                 <h3>Ocultar categorias</h3>
@@ -316,43 +389,6 @@
           </div>
         </div>
       </section>
-      <section class="page-settings" id="page-playlists" hidden>
-        <div class="settings-wrap">
-          <div class="settings-head">
-            <div>
-              <h2>Playlists</h2>
-            </div>
-            <div class="settings-head-actions">
-              <button type="button" class="btn primary" id="playlists-add" aria-label="Adicionar playlist" title="Adicionar playlist"><span aria-hidden="true">+</span></button>
-            </div>
-          </div>
-
-          <div class="settings-grid">
-            <div class="card">
-              <div class="card-head">
-                <h3>Salvas</h3>
-              </div>
-              <form class="pl-add" id="playlists-form" autocomplete="off" hidden>
-                <div class="field">
-                  <label for="playlists-name">Nome (opcional)</label>
-                  <input id="playlists-name" name="playlists-name" type="text" spellcheck="false"
-                         placeholder="Meu provedor" />
-                </div>
-                <div class="field grow">
-                  <label for="playlists-url">URL da playlist</label>
-                  <input id="playlists-url" name="playlists-url" type="text" inputmode="url" spellcheck="false"
-                         placeholder="https://servidor.com/get.php?username=...&type=m3u_plus" />
-                </div>
-                <div class="btn-row">
-                  <button type="submit" class="btn primary">Adicionar</button>
-                  <button type="button" class="btn ghost" id="playlists-cancel">Cancelar</button>
-                </div>
-              </form>
-              <ul class="pl-list" id="playlists-list"></ul>
-            </div>
-          </div>
-        </div>
-      </section>
     </div>
 
     <!-- Pagina de pesquisa (canais, filmes e series — estilo "caixa de TV").
@@ -384,7 +420,7 @@
         </section>
 
         <p class="empty" id="vod-empty" hidden>Nenhum resultado encontrado.</p>
-        <p class="search-loading" id="vod-loading" hidden>Carregando resultados…</p>
+        <p class="search-loading sr-only" id="vod-loading" role="status" hidden>Carregando resultados…</p>
       </div>
     </section>
   </div>
@@ -403,6 +439,20 @@
       <div class="btn-row">
         <button type="button" class="btn primary" id="pin-confirm">Acessar</button>
         <button type="button" class="btn ghost" id="pin-cancel">Cancelar</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Confirmacao de acao destrutiva (os botoes "Limpar ..." do historico):
+       o texto e o rotulo do botao vem do JS; o foco entra no "Cancelar" para
+       um Enter distraido nao apagar nada. -->
+  <div class="modal" id="confirm-modal" hidden>
+    <div class="modal-card confirm-card" role="alertdialog" aria-modal="true" aria-labelledby="confirm-titulo" aria-describedby="confirm-desc">
+      <h3 id="confirm-titulo">Confirmar</h3>
+      <p class="muted" id="confirm-desc"></p>
+      <div class="btn-row confirm-acoes">
+        <button type="button" class="btn danger" id="confirm-ok">Confirmar</button>
+        <button type="button" class="btn ghost" id="confirm-cancel">Cancelar</button>
       </div>
     </div>
   </div>

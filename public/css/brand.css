@@ -25,7 +25,68 @@
       respira na mesma cor.
    4. Verde / ambar / vermelho sao cores SEMANTICAS (status, favorito,
       nota, "ao vivo"), nunca decorativas.
+   5. As fontes sao embutidas localmente (public/fonts, woff2 subset
+      latin): o app continua 100% offline, sem CDN. Inter (textos) e
+      Space Grotesk (titulares e wordmark) — ambas OFL (ver OFL-*.txt).
    ===================================================================== */
+
+/* ---------------- fontes embutidas (offline) ---------------- */
+@font-face {
+  font-family: "Inter";
+  src: url("../fonts/inter-latin-400-normal.woff2") format("woff2");
+  font-weight: 400;
+  font-style: normal;
+  font-display: swap;
+}
+@font-face {
+  font-family: "Inter";
+  src: url("../fonts/inter-latin-500-normal.woff2") format("woff2");
+  font-weight: 500;
+  font-style: normal;
+  font-display: swap;
+}
+@font-face {
+  font-family: "Inter";
+  src: url("../fonts/inter-latin-600-normal.woff2") format("woff2");
+  font-weight: 600;
+  font-style: normal;
+  font-display: swap;
+}
+@font-face {
+  font-family: "Inter";
+  src: url("../fonts/inter-latin-700-normal.woff2") format("woff2");
+  font-weight: 700;
+  font-style: normal;
+  font-display: swap;
+}
+@font-face {
+  font-family: "Space Grotesk";
+  src: url("../fonts/space-grotesk-latin-400-normal.woff2") format("woff2");
+  font-weight: 400;
+  font-style: normal;
+  font-display: swap;
+}
+@font-face {
+  font-family: "Space Grotesk";
+  src: url("../fonts/space-grotesk-latin-500-normal.woff2") format("woff2");
+  font-weight: 500;
+  font-style: normal;
+  font-display: swap;
+}
+@font-face {
+  font-family: "Space Grotesk";
+  src: url("../fonts/space-grotesk-latin-600-normal.woff2") format("woff2");
+  font-weight: 600;
+  font-style: normal;
+  font-display: swap;
+}
+@font-face {
+  font-family: "Space Grotesk";
+  src: url("../fonts/space-grotesk-latin-700-normal.woff2") format("woff2");
+  font-weight: 700;
+  font-style: normal;
+  font-display: swap;
+}
 
 :root {
   /* ---------------- superficies ----------------
@@ -145,10 +206,11 @@
   --nox-text-rgb: 245, 243, 250;
 
   /* ---------------- tipografia ----------------
-     Sem webfont: o app roda local e offline, entao a identidade usa a
-     fonte do sistema com hierarquia por peso, tamanho e espaco. */
-  --nox-font: "Segoe UI Variable Text", "Segoe UI", system-ui, -apple-system, Inter, Roboto, Arial, sans-serif;
-  --nox-font-display: "Segoe UI Variable Display", "Segoe UI", system-ui, -apple-system, Inter, Roboto, Arial, sans-serif;
+     Inter (textos e interface) e Space Grotesk (titulares, numeros e o
+     wordmark), embutidas acima — o app continua local e offline. A
+     hierarquia vem de peso, tamanho e espaco. */
+  --nox-font: "Inter", "Segoe UI Variable Text", "Segoe UI", system-ui, -apple-system, Roboto, Arial, sans-serif;
+  --nox-font-display: "Space Grotesk", "Inter", "Segoe UI Variable Display", "Segoe UI", system-ui, sans-serif;
   --nox-fs-display: clamp(28px, 3vw, 38px);
   --nox-fs-wordmark: 18px;
   --nox-fs-h1: 20px;

@@ -67,6 +67,25 @@ p { margin: 0; }
   height: 100vh;
   padding: 12px;
   gap: 10px;
+  /* O deslizamento das telas sai um pouco da caixa: recorta so' o eixo X
+     para o movimento nao criar barra de rolagem horizontal durante a troca. */
+  overflow-x: clip;
+}
+
+/* ---------------- troca de telas ---------------- */
+
+/* Cada tela entra deslizando e surgindo na direcao do item da topbar: quando
+   a pilula vai para a direita, a tela nova vem da direita; ao voltar, vem da
+   esquerda. O JS alterna a classe conforme origem e destino. */
+.tela-entra-direita { animation: tela-deslizar-da-direita 0.3s var(--nox-ease) both; }
+.tela-entra-esquerda { animation: tela-deslizar-da-esquerda 0.3s var(--nox-ease) both; }
+@keyframes tela-deslizar-da-direita {
+  from { opacity: 0; transform: translateX(26px); }
+  to   { opacity: 1; transform: none; }
+}
+@keyframes tela-deslizar-da-esquerda {
+  from { opacity: 0; transform: translateX(-26px); }
+  to   { opacity: 1; transform: none; }
 }
 
 /* ---------------- faixa da janela (app de mesa) ---------------- */
@@ -117,15 +136,15 @@ body.nox-desktop .app > * {
    `display: grid` da variante .compact venceria o `hidden` do navegador. */
 .topbar[hidden] { display: none !important; }
 
-/* Topo enxuto usado nas paginas (biblioteca, configuracoes, playlists e
-   busca): sem fundo, sem contorno e sem sombra — a barra flutua direto sobre
-   o fundo da pagina. Tres colunas iguais: a lupa + navegacao fica no meio,
-   exatamente centralizada, e a marca no canto direito.
+/* Topo enxuto usado nas paginas (biblioteca, configuracoes e busca): sem
+   fundo, sem contorno e sem sombra — a barra flutua direto sobre o fundo da
+   pagina. Tres colunas iguais: a lupa + navegacao fica no meio, exatamente
+   centralizada, e o canto direito fica livre (a reserva dos botoes da
+   janela no app de mesa).
 
    O recuo lateral e' o mesmo em TODAS as telas (o mesmo clamp do padding do
-   catalogo da tela inicial): e' o que segura o botao de menu e a marca no
-   mesmo lugar — sem eles pularem quando o app muda de pagina — e mantem as
-   margens iguais dos dois lados. */
+   catalogo da tela inicial): e' o que segura a navegacao no mesmo lugar
+   quando o app muda de pagina e mantem as margens iguais dos dois lados. */
 .topbar.compact {
   background: none;
   border: 0;
@@ -160,6 +179,9 @@ body.nox-desktop .app > * {
      a lupa colada no botao "Inicio". */
   gap: 4px;
   min-width: 0;
+  /* Altura unica de TODOS os controles do grupo: lupa, abas, a pilula que
+     desliza entre elas, o botao Ajustes e o campo de busca. */
+  --topbar-ctl: 38px;
   --busca-recuo: 0px;
   --busca-largura: 0px;
 }
@@ -167,8 +189,8 @@ body.nox-desktop .app > * {
 /* A lupa: so o icone, sem preenchimento. O hover acende um veu branco
    discreto (como na Netflix). */
 .topbar-lupa {
-  width: 38px;
-  height: 38px;
+  width: var(--topbar-ctl);
+  height: var(--topbar-ctl);
   flex: none;
   border: 0;
   border-radius: 50%;
@@ -179,8 +201,9 @@ body.nox-desktop .app > * {
   cursor: pointer;
   transition: background 0.15s, color 0.15s, transform 0.22s cubic-bezier(0.2, 0.7, 0.3, 1);
 }
-/* Com a busca aberta a lupa recua para a esquerda: e' ela que cede o espaco
-   para a barra crescer (o mesmo recuo que a barra ganha na direita). */
+/* Com a busca aberta a lupa vira a seta de "voltar" e desliza para a esquerda
+   ate ficar logo a esquerda da barra centralizada (com um espaco). O recuo e'
+   calculado pelo JS em pixels; o `transform` anima suave sem mexer no fluxo. */
 .topbar.buscando .topbar-lupa {
   transform: translateX(calc(-1 * var(--busca-recuo)));
 }
@@ -211,10 +234,12 @@ body.nox-desktop .app > * {
    navegacao. O texto dos itens fica por cima dela. */
 .nav-pilula {
   position: absolute;
+  /* Mesma altura das abas (--topbar-ctl), entao `top: 0` ja a alinha com o
+     texto. O deslize continua por `transform`. */
   top: 0;
   left: 0;
   width: 0;
-  height: 34px;
+  height: var(--topbar-ctl);
   border-radius: 999px;
   background: var(--nox-text);
   opacity: 0;
@@ -229,7 +254,7 @@ body.nox-desktop .app > * {
 .nav-item {
   position: relative;
   z-index: 1;
-  height: 34px;
+  height: var(--topbar-ctl);
   padding: 0 14px;
   border: 0;
   border-radius: 999px;
@@ -271,96 +296,10 @@ body.nox-desktop .app > * {
   gap: 12px;
 }
 
-/* ---------------- menu do app (canto superior esquerdo) ---------------- */
-
-/* A primeira coluna da barra (as outras duas sao a navegacao centralizada e
-   a marca no canto direito). O menu e relativo para a painel abrir ancorado
-   nele. */
-.topbar-start {
-  grid-column: 1;
-  justify-self: start;
-  position: relative;
-  display: flex;
-  align-items: center;
-}
-
-/* O botao: so o icone de tres barras, com o mesmo tratamento da lupa. */
-.topbar-menu {
-  width: 38px;
-  height: 38px;
-  flex: none;
-  border: 0;
-  border-radius: 50%;
-  background: transparent;
-  color: var(--nox-text);
-  display: grid;
-  place-items: center;
-  cursor: pointer;
-  transition: background 0.15s ease, transform 0.12s ease;
-}
-/* Um "aperto" rapido no botao, como feedback do clique. */
-.topbar-menu:active { transform: scale(0.9); }
-.topbar-menu svg { width: 22px; height: 22px; }
-.topbar-menu:hover,
-.topbar-menu:focus-visible { background: var(--nox-neutral-soft); }
-.topbar-menu[aria-expanded="true"] { background: rgba(var(--nox-text-rgb), 0.16); }
-.topbar-menu:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
-
-/* O painel: fundo SOLIDO (ele passa por cima do conteudo, vidro ficaria
-   ilegivel) e ancorado no botao. */
-.menu-painel {
-  position: absolute;
-  top: calc(100% + 10px);
-  left: 0;
-  z-index: 40;
-  min-width: 292px;
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  padding: 8px;
-  border: 1px solid var(--nox-line-2);
-  border-radius: 14px;
-  /* Grafite (surface-1), a mesma cor dos cards e paineis. */
-  background: var(--panel);
-  box-shadow: 0 22px 48px rgba(var(--nox-bg-rgb), 0.6);
-}
-.menu-painel[hidden] { display: none; }
-/* Ao abrir, o painel emerge logo abaixo do botao (o `hidden` vencendo o
-   display:grid acima garante que a animacao so rode quando ele aparece). */
-.menu-painel:not([hidden]) {
-  animation: menu-entrar 0.18s cubic-bezier(0.2, 0.8, 0.3, 1) both;
-  transform-origin: top left;
-}
-@keyframes menu-entrar {
-  from { opacity: 0; transform: translateY(-8px) scale(0.97); }
-  to   { opacity: 1; transform: translateY(0) scale(1); }
-}
-
-/* Item: icone a esquerda, rotulo e nota empilhados a direita. O icone ocupa
-   as duas linhas (grid-row span 2), centralizado no bloco. */
-.menu-item {
-  display: grid;
-  grid-template-columns: 22px minmax(0, 1fr);
-  align-items: center;
-  gap: 0 12px;
-  padding: 10px 12px;
-  border: 0;
-  border-radius: 10px;
-  background: transparent;
-  color: var(--nox-text);
-  font: inherit;
-  text-align: left;
-  cursor: pointer;
-}
-.menu-item svg { grid-row: span 2; width: 22px; height: 22px; color: var(--muted); }
-.menu-item:hover,
-.menu-item:focus-visible { background: rgba(var(--nox-text-rgb), 0.08); }
-/* O icone mantem a cor neutra sempre: o hover so muda o fundo do item. */
-.menu-item:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: -2px; }
-
-.menu-rotulo { grid-column: 2; font-size: 14.5px; font-weight: 600; line-height: 1.3; }
-
-#back-home { flex: none; }
+/* "Ajustes" e' um item de texto da navegacao, como os demais (a pilula
+   branca desliza ate ele quando as Configuracoes estao em cena). */
+#back-home,
+#topbar-settings { flex: none; }
 .btn.icon svg { width: 19px; height: 19px; display: block; }
 
 /* Estrela de favorito: o mesmo icone em todo o app (lista de canais, busca,
@@ -378,7 +317,6 @@ body.nox-desktop .app > * {
 }
 .fav.on .star-icon,
 .vod-fav.on .star-icon,
-#fav-toggle[aria-pressed="true"] .star-icon,
 .vd-fav[aria-pressed="true"] .star-icon { fill: currentColor; }
 
 /* Busca no topo: o campo mora na barra, mas recolhido — o que aparece e' so
@@ -396,10 +334,11 @@ body.nox-desktop .app > * {
 
 .search-field {
   position: absolute;
-  /* Nasce depois da lupa (38 px de icone + 4 px de gap). */
-  left: 42px;
+  /* Centralizada desde o inicio: a largura anima de 0 para --busca-largura
+     sem que a posicao pule. */
+  left: 50%;
   top: 0;
-  height: 38px;
+  height: var(--topbar-ctl);
   width: 0;
   opacity: 0;
   overflow: hidden;
@@ -412,10 +351,9 @@ body.nox-desktop .app > * {
      mais um pedaco do fundo do app cobrindo a navegacao. */
   background: var(--nox-surface-1);
   border-radius: 999px;
-  transform: translateX(0);
+  transform: translateX(-50%);
   transition:
     width 0.24s cubic-bezier(0.2, 0.7, 0.3, 1),
-    transform 0.24s cubic-bezier(0.2, 0.7, 0.3, 1),
     opacity 0.16s ease;
 }
 /* Foco: so o contorno muda de cor, sem halo (o halo em volta da pilula
@@ -425,12 +363,9 @@ body.nox-desktop .app > * {
 }
 
 .topbar.buscando .search-field {
-  /* A barra abre para a direita: a lupa recua para a esquerda (o mesmo
-     `--busca-recuo`) e o campo cresce ate `--busca-largura`, passando da
-     aba "Series". As duas medidas vem do JS, em pixels, para a transicao
-     da largura animar de verdade. */
+  /* A barra ja' esta centralizada (left: 50%, translateX(-50%)); so a largura
+     anima de 0 para --busca-largura. */
   width: var(--busca-largura);
-  transform: translateX(calc(-1 * var(--busca-recuo)));
   opacity: 1;
 }
 
@@ -634,16 +569,6 @@ a.btn {
   gap: 16px;
 }
 
-.settings-head {
-  display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: 14px;
-}
-.settings-head h2 { font-size: 20px; }
-.settings-head .muted { margin-top: 3px; }
-.settings-head .btn { flex: none; }
-
 .settings-grid {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(min(420px, 100%), 1fr));
@@ -652,9 +577,15 @@ a.btn {
 }
 
 /* Configuracoes tem uma coluna de largura legivel, senao o interruptor
-   fica perdido na ponta direita da tela. */
+   fica perdido na ponta direita da tela. A coluna fica CENTRALIZADA na
+   janela, com margens iguais dos dois lados. */
+#page-settings .settings-wrap > * {
+  width: min(100%, 720px);
+  margin-left: auto;
+  margin-right: auto;
+}
 #page-settings .settings-grid {
-  grid-template-columns: minmax(0, 720px);
+  grid-template-columns: minmax(0, 1fr);
 }
 
 .card {
@@ -702,13 +633,17 @@ a.btn {
 .card-toggle[aria-expanded="true"] .card-chev { transform: rotate(180deg); }
 .card-body[hidden] { display: none; }
 
-/* Area de clique do accordion, conforme o estado:
-   - fechado: o cartao INTEIRO abre (nada dentro dele e interativo);
-   - aberto: so o cabecalho fecha — o corpo tem campos e botoes.
-   `:has()` casa o cartao que tem o corpo aberto e devolve o cursor padrao,
-   para a area nao clicavel nao parecer clicavel. */
+/* Area de clique do accordion: o cartao INTEIRO (margens, vaos e cabecalho)
+   alterna o accordion, aberto ou fechado. Dentro do corpo aberto quem manda
+   no cursor sao os controles: botao/link = mao, campo/rotulo = cursor
+   proprio. O espaco vazio do corpo continua com a mao (fecha o cartao). */
 .card { cursor: pointer; }
-.card:has(.card-body:not([hidden])) { cursor: default; }
+.card-body button,
+.card-body a { cursor: pointer; }
+.card-body input,
+.card-body select,
+.card-body textarea,
+.card-body label { cursor: auto; }
 
 .card h3 { font-size: 14px; }
 .card .card-head .muted { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -801,6 +736,10 @@ a.btn {
 .cats-acoes { margin-top: 2px; }
 .cats-espaco { flex: 1; }
 
+/* Dialogo de confirmacao (limpar historico): cartao mais enxuto e acoes
+   alinhadas a direita, com o botao perigoso antes do "Cancelar". */
+.confirm-acoes { justify-content: flex-end; margin-top: 2px; }
+
 /* ---------------- controle dos pais (PIN) ---------------- */
 
 /* Formulario de troca do PIN nas Configuracoes. */
@@ -869,22 +808,16 @@ a.btn {
   margin-right: 5px;
 }
 
-/* ---------------- pagina de playlists ---------------- */
+/* ---------------- playlists (dentro das configuracoes) ---------------- */
 
-/* Acoes do cabecalho da pagina (Adicionar playlist + Fechar). */
-.settings-head-actions {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  flex: none;
-}
-
-/* Na pagina de playlists o "+" fica no canto direito da mesma linha do
-   titulo, alinhado a borda do card de playlists salvas abaixo. */
-#page-playlists .settings-head {
-  flex-direction: row;
-  align-items: center;
-  width: min(100%, 720px);
+/* O card das playlists fica no topo das Configuracoes: cabecalho com o "+"
+   a direita, formulario (quando aberto) e a lista das salvas. */
+.card-head-acoes { align-items: center; }
+.card-playlists {
+  padding: 13px 14px 14px;
+  gap: 10px;
+  /* Nao e' um acordeao como os outros cards: o cartao inteiro nao clica. */
+  cursor: default;
 }
 
 #playlists-add {
@@ -900,33 +833,34 @@ a.btn {
 }
 /* O glifo "+" fica ~1,5px abaixo do centro do botao: sobe um pouco. */
 #playlists-add span { display: block; line-height: 1; transform: translateY(-1.5px); }
+/* O `display: grid` acima vence o `[hidden]` padrao: sem esta regra o "+"
+   continuava aparecendo ao lado do formulario aberto. */
+#playlists-add[hidden] { display: none; }
 
-/* Formulario de adicionar playlist: nome + URL, no topo do card "Salvas". */
+/* Formulario de adicionar playlist: tipo (M3U/Xtream), nome, URL ou dados
+   do Xtream e EPG opcional, sempre com um campo embaixo do outro. */
 .pl-add {
   display: flex;
-  align-items: flex-end;
-  gap: 10px;
-  flex-wrap: wrap;
-  margin-bottom: 12px;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 9px;
   padding: 12px;
   border: 1px solid var(--line);
   border-radius: var(--nox-radius-sm);
   background: var(--nox-surface-2);
 }
-.pl-add .field { flex: 0 1 220px; }
-.pl-add .field.grow { flex: 1 1 320px; }
+.pl-add .field { flex: none; width: 100%; }
 .pl-add[hidden] { display: none; }
-
-/* A pagina de playlists e' uma lista curta: o card "Salvas" acompanha a
-   largura legivel das configuracoes (nao ocupa a tela inteira) e aperta o
-   espaco interno. */
-#page-playlists .settings-grid {
-  grid-template-columns: minmax(0, 720px);
+.pl-tipo { display: flex; gap: 6px; }
+/* Os campos do Xtream sao um bloco proprio: aparece no lugar da URL quando o
+   tipo Xtream esta selecionado. */
+.pl-campos-xtream {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
 }
-#page-playlists .card {
-  padding: 13px 14px 14px;
-  gap: 10px;
-}
+.pl-campos-xtream[hidden] { display: none; }
+.field[hidden] { display: none !important; }
 
 /* Cada playlist da lista: nome, endereco (sem a credencial) e as acoes. */
 .pl-list {
@@ -954,15 +888,20 @@ a.btn {
   border: 1px solid var(--line);
   border-radius: var(--nox-radius-sm);
   background: var(--nox-surface-1);
+  /* O espaco vazio do cartao (entre o nome/URL e os botoes) tambem seleciona
+     a playlist, entao ele mostra a mao. No modo de edicao a linha vira um
+     formulario e o cursor volta ao normal. */
+  cursor: pointer;
 }
+.pl-item.editando { cursor: default; }
 /* A playlist em uso fica marcada (borda violeta, fundo mais presente). */
 .pl-item.on {
   border-color: var(--accent-line);
   background: var(--accent-soft);
 }
 /* A parte esquerda do cartao e' a SELECAO da playlist: ela entrou no lugar do
-   botao "Usar", entao a area inteira (nome, URL e estado) precisa parecer
-   clicavel — cursor, realce no hover e anel de foco. */
+   botao "Usar". Sem realce no hover (a marca do card ja' e' suficiente); o
+   cursor continua em mao e o anel de foco marca o uso do teclado. */
 .pl-info {
   display: flex;
   flex-direction: column;
@@ -973,22 +912,18 @@ a.btn {
   padding: 2px 4px;
   margin: -2px -4px; /* compensa o padding: o texto nao sai do lugar */
 }
-.pl-info:hover {
-  background: rgba(var(--nox-text-rgb), 0.06);
-}
 .pl-info:focus-visible {
   outline: 2px solid var(--focus-ring);
   outline-offset: 1px;
 }
 .pl-name { font-size: 13px; font-weight: 600; }
-.pl-url {
+.pl-validade {
   font-size: 11.5px;
   color: var(--muted);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.pl-state { font-size: 11px; color: var(--muted); }
 .pl-actions { display: flex; gap: 4px; flex: none; align-items: center; }
 
 /* Botao redondo so com o icone (as acoes de editar/remover de uma playlist).
@@ -1103,10 +1038,10 @@ a.btn {
 .layout[hidden] { display: none !important; }
 
 .panel {
-  /* Sem contorno: os paineis se apoiam no proprio fundo (o cabecalho
-     continua separado pelo filete de baixo). */
+  /* Contorno neutro: separa os paineis da biblioteca do fundo preto da
+     pagina, no mesmo fio dos cards das Configuracoes. */
   background: var(--panel);
-  border: 0;
+  border: 1px solid var(--line);
   border-radius: var(--radius);
   box-shadow: none;
   min-height: 0;
@@ -1157,10 +1092,31 @@ a.btn {
 }
 
 /* Sem nada selecionado o palco fica vazio: nem player, nem o aviso "Nenhum
- * canal selecionado", nem o painel de Programacao. */
+ * canal selecionado", nem o painel de Programacao. No lugar entra um convite
+ * discreto, em vez de um buraco preto na coluna direita. */
 .stage.vazia .video-wrap,
 .stage.vazia .now,
 .stage.vazia .epg-panel { display: none; }
+
+.stage-vazio {
+  display: none;
+  flex: 1;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 32px 24px;
+  text-align: center;
+}
+.stage.vazia .stage-vazio { display: flex; }
+.stage-vazio-icone {
+  width: 48px;
+  height: 48px;
+  margin-bottom: 4px;
+  color: var(--nox-muted);
+  opacity: 0.7;
+}
+.stage-vazio-titulo { margin: 0; font-size: 14px; font-weight: 400; color: var(--muted); }
 
 /* ---------------- player ---------------- */
 
@@ -1263,25 +1219,28 @@ video {
   background: var(--panel-2);
 }
 .now-title { flex: 1; min-width: 0; }
-.now-title h2 { font-size: 16px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.now-title-row { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.now-title h2 { flex: 0 1 auto; min-width: 0; font-size: 16px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* Ponto vermelho de "no ar" ao lado do titulo do canal, so' para canal ao
+   vivo (filme/serie esconde o ponto). */
+.now-live-dot {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  /* Vermelho mais forte que o tom pastel de erro (--nox-err): o ponto de "no
+     ar" precisa se destacar sobre o painel escuro. */
+  background: #ef4444;
+  animation: now-live-pulsar 2.2s ease-in-out infinite;
+}
+.now-live-dot[hidden] { display: none !important; }
+@keyframes now-live-pulsar {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.4; }
+}
 .now-meta { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; }
 /* Sem status (nenhum item aberto) a linha inteira some, sem deixar vao. */
 .now-meta:has(span:empty) { display: none; }
-
-/* A estrela de favorito fica "solta" no painel: sem fundo e sem contorno.
-   O hover devolve um veu cinza claro e o foco, o anel da paleta. */
-#fav-toggle {
-  background: transparent;
-  border-color: transparent;
-  /* Estrela redonda: o veu de hover acompanha o circulo do botao. */
-  border-radius: 50%;
-}
-#fav-toggle:hover { background: var(--nox-neutral-soft); }
-#fav-toggle:focus-visible {
-  outline: 2px solid var(--focus-ring);
-  outline-offset: 2px;
-}
-#fav-toggle[aria-pressed="true"] { color: var(--warn); border-color: transparent; }
 
 /* ---------------- EPG ---------------- */
 
@@ -1378,10 +1337,35 @@ video {
 /* ---------------- lista de canais ---------------- */
 
 .side-list { min-width: 0; }
-/* Nas abas de Filmes/Series o painel so abriga a grade de capas: sem fundo,
-   as capas ficam direto sobre o preto da pagina (o modo Canais mantem o
-   grafite, que separa a lista de canais do player). */
-.layout.vod .side-list { background: transparent; }
+
+/* Cabecalho do painel: so' o nome da categoria/filtro em cena, sem faixa de
+   fundo nem filete (mesmo visual nos canais e no catalogo de VOD). */
+.list-head {
+  padding: 10px 13px 4px;
+  flex: none;
+  justify-content: flex-start;
+  background: transparent;
+  border-bottom: 0;
+}
+.list-head-title {
+  margin: 0;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 13px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  color: var(--nox-text);
+}
+
+/* Nas abas de Filmes/Series o painel so abriga a grade de capas: sem fundo
+   nem contorno, as capas ficam direto sobre o preto da pagina (o modo Canais
+   mantem o grafite e o contorno, que separam a lista de canais do player). */
+.layout.vod .side-list { background: transparent; border: 0; }
+/* No catalogo de VOD o cabecalho alinha o texto com a borda da grade de capas
+   e fica mais justo, sem sobra grande antes dos cartoes. */
+.layout.vod .list-head { padding: 2px 4px 4px; }
 
 /* ---------------- catalogo de VOD (filmes / series) ---------------- */
 
@@ -1445,9 +1429,8 @@ video {
   /* Menos margem nas bordas: a grade aproveita a largura que sobrou sem
      apertar o espaco ENTRE as capas. */
   padding: 4px;
-  overflow-y: auto;
-  flex: 1;
-  min-height: 0;
+  /* Quem rola e' o .tab-view (cabecalho + lista/catalogo juntos). */
+  flex: none;
 }
 .catalog[hidden] { display: none !important; }
 
@@ -1637,7 +1620,6 @@ section.vod-detail[hidden] { display: none !important; }
 
 .vd-title {
   margin: 0;
-  font-family: var(--nox-font-display);
   font-size: clamp(28px, 4vw, 52px);
   line-height: 1.08;
   letter-spacing: var(--nox-track-tight);
@@ -1889,14 +1871,21 @@ section.vod-detail [hidden] { display: none !important; }
    regra as abas continuariam visiveis na pagina de Configuracoes. */
 .library-tabs[hidden] { display: none !important; }
 
-.tab-view { display: flex; flex-direction: column; min-height: 0; flex: 1; }
+/* Area rolavel do painel: leva o cabecalho junto com a lista/catalogo, entao
+   ele nao fica fixo enquanto o usuario desce. */
+.tab-view {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  flex: 1;
+  overflow-y: auto;
+}
 
 .channels {
   list-style: none;
   margin: 0;
   padding: 6px;
-  overflow-y: auto;
-  flex: 1;
+  flex: none;
 }
 
 .channel {
@@ -2029,8 +2018,8 @@ section.vod-detail [hidden] { display: none !important; }
   position: relative;
   display: flex;
   flex-direction: column;
-  /* O titulo fica mais alto em relacao as capas: com o hover o cartao sobe
-     3 px e nao pode encostar (nem parecer cortado) no titulo. */
+  /* Respiro entre o titulo e as capas (o cartao nao se mexe no hover; o
+     espaco e' so o ritmo vertical da faixa). */
   gap: 14px;
   min-width: 0;
   /* Cada faixa guarda a altura natural do cartao; quem decide o tamanho do
@@ -2040,23 +2029,53 @@ section.vod-detail [hidden] { display: none !important; }
 }
 
 /* Os titulos das faixas da home e das secoes da busca usam a mesma
-   tipografia, para as duas telas manterem o mesmo peso visual. */
+   tipografia: pequenos, em caixa alta e com tracking — o rotulo de secao
+   de um produto de streaming, nao um cabecalho de documento. A fonte e' a
+   Inter (a do resto da interface): o rotulo precisa combinar com os botoes
+   e textos do app, nao ter uma voz propria. */
 .home-faixa-titulo,
 .vod-section h2 {
   margin: 0;
-  color: var(--nox-text);
-  font-size: 15px;
-  font-weight: 650;
+  color: var(--nox-text-2);
+  font-family: var(--nox-font);
+  font-size: 11.5px;
+  font-weight: 600;
   line-height: 1.25;
-  letter-spacing: 0.01em;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
 }
+
+/* Linha de titulo da faixa: o nome a esquerda e o "Ver tudo" a direita. */
+.home-faixa-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 16px;
+}
+/* O link "Ver tudo": discreto, no acento de texto (mesmo tratamento do
+   "Ver todos" da busca). */
+.home-faixa-mais {
+  flex: none;
+  border: 0;
+  background: none;
+  padding: 2px 0;
+  font: inherit;
+  font-size: 11.5px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  color: var(--accent-text);
+  cursor: pointer;
+  border-radius: 6px;
+}
+.home-faixa-mais:hover { text-decoration: underline; }
+.home-faixa-mais:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
 
 /* O trilho mostra 10 cartoes de uma vez, sem barra de rolagem, setas nem
    degradê. A largura do cartao vem do JS (`--home-cartao`) e e' calculada
    para os 10 caberem na largura da faixa e as faixas caberem na altura. */
 .home-faixa-trilho.vod-grid {
-  /* O trilho tem overflow-y: hidden; sem este respiro o cartao que sobe no
-     hover era cortado na borda de cima. */
+  /* O trilho tem overflow-y: hidden; sem este respiro a sombra do hover (e o
+     zoom da capa) era cortada na borda de cima. */
   padding-top: 8px;
   padding-bottom: 4px;
   scrollbar-width: none; /* Firefox / Chrome moderno */
@@ -2155,7 +2174,14 @@ section.vod-detail [hidden] { display: none !important; }
   color: var(--muted);
 }
 .home-vazia-total strong { color: var(--nox-text); font-size: 16px; font-weight: 650; }
-.home-vazia-add { align-self: center; margin-top: 8px; }
+/* Botao "Adicionar playlist": em formato de pilula, como o destaque principal
+   da tela inicial. */
+.home-vazia-add {
+  align-self: center;
+  margin-top: 8px;
+  padding: 10px 22px;
+  border-radius: 999px;
+}
 
 /* ---------------- favorito na lista de canais ---------------- */
 
@@ -2179,7 +2205,35 @@ section.vod-detail [hidden] { display: none !important; }
 .fav:hover { color: var(--warn); background: var(--nox-neutral-soft); }
 .fav.on { color: var(--warn); }
 
-.empty { padding: 18px 14px; color: var(--muted); text-align: center; }
+.empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  padding: 18px 14px;
+  color: var(--muted);
+  text-align: center;
+}
+.empty[hidden] { display: none !important; }
+/* O aviso de vazio ocupa a altura que sobrou do painel (abaixo do cabecalho)
+   e fica centralizado verticalmente nela. */
+.tab-view > .empty {
+  flex: 1;
+  justify-content: center;
+}
+
+/* Icone do vazio no catalogo de Filmes/Series (em Canais o palco ja' tem o
+   proprio icone de TV). O icone correto aparece via data-kind no #empty. */
+.empty-icone {
+  display: none;
+  width: 48px;
+  height: 48px;
+  margin-bottom: 4px;
+  color: var(--nox-muted);
+  opacity: 0.7;
+}
+.layout.vod #empty[data-kind="movie"] .empty-icone-movie,
+.layout.vod #empty[data-kind="series"] .empty-icone-series { display: block; }
 
 /* ---------------- pagina de busca (canais, filmes e series) ---------------- */
 
@@ -2377,10 +2431,10 @@ section.vod-detail [hidden] { display: none !important; }
   flex-wrap: nowrap;
   align-items: flex-start;
   gap: 14px;
-  /* Respiro em cima: a grade tem `overflow-y: hidden` e, sem ele, o cartao que
-     sobe 3 px no hover era CORTADO na borda de cima. E' o mesmo respiro que as
-     faixas da tela inicial ja' tinham (`.home-faixa-trilho.vod-grid`) — a
-     pagina de pesquisa e o catalogo nao tinham. */
+  /* Respiro em cima e embaixo: a grade tem `overflow-y: hidden`, entao o
+     cartao precisa de espaco para a sombra do hover (e o zoom da capa) nao
+     serem cortados na borda. O mesmo respiro das faixas da tela inicial
+     (`.home-faixa-trilho.vod-grid`). */
   padding: 8px 0 8px;
   overflow-x: auto;
   overflow-y: hidden;
@@ -2418,12 +2472,15 @@ section.vod-detail [hidden] { display: none !important; }
   text-align: left;
   cursor: pointer;
   overflow: hidden;
-  transition: transform 0.15s ease, box-shadow 0.15s ease;
+  /* So a sombra transiciona: o unico movimento do hover e' o zoom da capa
+     (`.vod-poster img`), no proprio tempo dele. */
+  transition: box-shadow 0.15s ease;
 }
 
+/* O relevo do hover e' a sombra; quem se mexe e' a capa (zoom abaixo) — o
+   cartao fica parado, entao a animacao e' uma so. */
 .vod-card:hover,
 .vod-card:focus-visible {
-  transform: translateY(-3px);
   box-shadow: 0 12px 26px rgba(var(--nox-bg-rgb), 0.45), 0 0 24px var(--nox-halo);
 }
 
@@ -2440,37 +2497,77 @@ section.vod-detail [hidden] { display: none !important; }
   display: block;
   overflow: hidden;
 }
+/* Degrade que ancora o titulo sobre a capa: claro no topo (deixa a capa
+   respirar) e some para o preto no rodape, onde o titulo assenta. Fica
+   acima da imagem e abaixo do titulo e dos selos. */
+.vod-poster::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 58%;
+  z-index: 1;
+  pointer-events: none;
+  background: linear-gradient(180deg,
+    transparent 0%,
+    rgba(var(--nox-bg-rgb), 0.45) 55%,
+    rgba(var(--nox-bg-rgb), 0.85) 100%);
+}
 
 .vod-poster img {
   /* A capa entra por cima das iniciais (o placeholder fica atras): enquanto
      o CDN do provedor responde, o cartao mostra o titulo em vez de um
-     retangulo vazio. */
+     retangulo vazio. O zoom curto no hover aproxima a capa sem mudar o
+     layout (o cartao recorta o excesso). */
   position: absolute;
-  inset: 0;
-  width: 100%;
-  height: 100%;
+  /* A largura do cartao e' fracionaria (o JS divide a faixa em 10 partes
+     iguais) e a capa, em `inset: 0`, arredondava para baixo — sobrava um fio
+     do fundo do cartao na borda DIREITA. A capa comeca 1 px antes e e' 2 px
+     mais larga/alta que o cartao: o `overflow: hidden` recorta o excesso e a
+     borda fica sempre preenchida. (Largura/altura EXPLICITAS: em elemento
+     substituido, `width: auto` com `inset` usaria a largura intrinseca da
+     imagem em vez de esticar.) */
+  left: -1px;
+  top: -1px;
+  width: calc(100% + 2px);
+  height: calc(100% + 2px);
   object-fit: cover;
   display: block;
+  transition: transform 0.35s var(--nox-ease);
+  backface-visibility: hidden;
+}
+/* Estabiliza a camada da capa: o zoom do hover e' composto na GPU em vez de
+   repintar o recorte do cartao no meio do movimento (era ai que a borda
+   direita "encolhia" e voltava quando o cursor saia do cartao). Vale para as
+   faixas da tela inicial e para o catalogo de Filmes/Series. */
+.home-faixa-trilho .vod-poster img,
+.catalog .vod-poster img {
+  will-change: transform;
+}
+.vod-card:hover .vod-poster img,
+.vod-card:focus-visible .vod-poster img {
+  transform: scale(1.045);
 }
 
-/* Enquanto a capa nao chega: um anel violeta gira no centro do cartao. */
-.vod-poster.is-loading::before {
-  content: '';
+/* Enquanto a capa nao chega: os mesmos tres pontos da tela de carregamento
+   pulando no centro do cartao. O JS cria os pontos junto com o poster; eles
+   so aparecem no estado `is-loading` (fora da tela o cartao fica ocioso e
+   nao mostra carregamento). */
+.vod-poster .pontos-carregando {
+  display: none;
   position: absolute;
   left: 50%;
   top: 50%;
-  width: 26px;
-  height: 26px;
-  margin: -13px 0 0 -13px;
-  z-index: 1;
-  border-radius: 50%;
-  border: 2px solid rgba(var(--nox-text-rgb), 0.16);
-  border-top-color: var(--nox-violet-400);
-  animation: vod-capa-girando 0.9s linear infinite;
+  transform: translate(-50%, -50%);
+  z-index: 2;
+  gap: 5px;
+  height: 10px;
 }
-
-@keyframes vod-capa-girando {
-  to { transform: rotate(360deg); }
+.vod-poster.is-loading .pontos-carregando { display: flex; }
+.vod-poster .ponto-carregando {
+  width: 6px;
+  height: 6px;
 }
 
 /* Capa comprovadamente ausente: um cartaz vazio, com moldura discreta, deixa
@@ -2496,7 +2593,7 @@ section.vod-detail [hidden] { display: none !important; }
 }
 
 /* "Continue Assistindo": barra de progresso sobre a capa (quanto do item ja
- * foi visto) e o selo do episodio que ficou pela metade. */
+ * foi visto), tempo onde parou e o selo do episodio que ficou pela metade. */
 .vod-progress {
   position: absolute;
   left: 0;
@@ -2539,10 +2636,10 @@ section.vod-detail [hidden] { display: none !important; }
   font-weight: 600;
 }
 
-/* O nome do item aparece sobre a capa. Sem degrade, a legibilidade vem de
- * uma sombra em camadas: um conteno rente a letra, um halo medio e um brilho
- * largo — o titulo continua legivel mesmo sobre capas claras (ceu, neve,
- * fogo) sem escurecer a imagem.
+/* O nome do item aparece sobre a capa. O degrade do rodape (.vod-poster::after)
+ * segura a leitura; a sombra em camadas cobre capas claras (ceu, neve,
+ * fogo) que o degrade nao escurece o bastante.
+ *
  *
  * O texto usa a largura toda do cartao (so o percentual do progresso
    reserva espaco a direita) — assim o nome cabe em duas linhas em vez de ser
@@ -2566,9 +2663,10 @@ section.vod-detail [hidden] { display: none !important; }
   text-overflow: ellipsis;
 }
 
-/* O percentual do progresso ("42%") fica no canto inferior direito do cartao:
-   so os cartoes com progresso reservam espaco para ele na linha do titulo. */
-.vod-card.has-pct .vod-title { padding-right: 44px; }
+/* O selo do tempo onde parou ("23:15" ou "1:23:45") fica no canto inferior
+   direito do cartao: so os cartoes com progresso reservam espaco para ele na
+   linha do titulo. */
+.vod-card.has-pct .vod-title { padding-right: 50px; }
 
 /* Grade da pagina de busca: cartoes menores, titulo mais perto da base. */
 .vod-grid .vod-title {
@@ -2705,8 +2803,20 @@ section.vod-detail [hidden] { display: none !important; }
     radial-gradient(1px 1px at 90% 93%, rgba(var(--nox-text-rgb), 0.8), transparent);
 }
 
-/* Estrelas do fundo do app: atras de tudo, estaticas (sem animacao) e
-   sem interceptar o mouse. */
+/* Vinheta: escurece de leve as bordas para o conteudo (capas) se destacar
+   do fundo. Sem cor, so sombra — a marca continua sendo so violeta. */
+body::before {
+  content: "";
+  position: fixed;
+  inset: 0;
+  z-index: -1;
+  pointer-events: none;
+  background: radial-gradient(120% 100% at 50% 0%, transparent 55%, rgba(0, 0, 0, 0.38) 100%);
+}
+
+/* Estrelas do fundo do app: atras de tudo, estaticas (sem animacao), mais
+   discretas que na tela de abertura (o conteudo e' o foco aqui) e sem
+   interceptar o mouse. */
 body::after {
   content: "";
   position: fixed;
@@ -2715,6 +2825,75 @@ body::after {
   pointer-events: none;
   background-image: var(--estrelas);
   background-repeat: no-repeat;
+  opacity: 0.6;
+}
+
+/* ---------------- esqueletos de carregamento ---------------- */
+
+/* Placeholders pulsantes enquanto a playlist/catalogo chegam: a tela nao
+   fica parada no "Carregando..." de texto nem pisca vazia. Puramente
+   decorativo — leitores de tela usam o texto sr-only do container. */
+.home-skeleton {
+  display: flex;
+  flex-direction: column;
+  gap: clamp(22px, 3.4vh, 40px);
+  width: 100%;
+}
+.home-skeleton .home-faixa { animation: none; }
+.skeleton {
+  position: relative;
+  overflow: hidden;
+  background: var(--nox-surface-2);
+  border-radius: 10px;
+}
+.skeleton::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  transform: translateX(-100%);
+  background: linear-gradient(90deg, transparent, rgba(var(--nox-text-rgb), 0.07), transparent);
+  animation: skeleton-brilho 1.3s ease-in-out infinite;
+}
+@keyframes skeleton-brilho {
+  to { transform: translateX(100%); }
+}
+.skeleton-title {
+  width: 180px;
+  height: 14px;
+  border-radius: 6px;
+}
+.skeleton-trilho {
+  display: flex;
+  gap: 14px;
+  overflow: hidden;
+}
+.skeleton-poster {
+  flex: 0 0 auto;
+  width: clamp(96px, 12vw, 150px);
+  aspect-ratio: 2 / 3;
+  border-radius: var(--nox-radius-md);
+}
+/* Cartao de capa fantasma, para a grade do catalogo e da busca. */
+.catalog .skeleton-card {
+  flex: 0 1 max(180px, calc((100% - (var(--vod-cols, 10) - 1) * 14px) / var(--vod-cols, 10)));
+  aspect-ratio: 2 / 3;
+  border-radius: var(--nox-radius-md);
+}
+.vod-grid .skeleton-card {
+  flex: 0 0 calc((100% - (10 - 1) * 14px) / 10);
+  min-width: 56px;
+  aspect-ratio: 2 / 3;
+  border-radius: var(--nox-radius-md);
+}
+/* Linha de canal fantasma, para a faixa de canais da busca. */
+.skeleton-row {
+  flex: 0 0 210px;
+  height: 56px;
+  border-radius: 12px;
+}
+.chan-grid.previa .skeleton-row {
+  flex: 0 1 calc((100% - (var(--n, 9) - 1) * 10px) / var(--n, 9));
+  min-width: 120px;
 }
 
 /* ---------------- tela de carregamento ---------------- */
@@ -2728,7 +2907,11 @@ body::after {
   z-index: 9999;
   display: grid;
   place-items: center;
-  background: var(--nox-bg);
+  /* Preto da marca com uma vinheta suave: as bordas escurecem e o olhar
+     descansa no centro (logo + pontos). Da profundidade sem imagem externa. */
+  background:
+    radial-gradient(130% 100% at 50% 46%, transparent 52%, rgba(0, 0, 0, 0.5) 100%),
+    var(--nox-bg);
   transition: opacity 0.35s ease, visibility 0.35s ease;
 }
 .splash.saindo {
@@ -2757,61 +2940,80 @@ body::after {
   align-items: center;
   gap: 22px;
   padding: 24px;
+  /* Entrada: o conjunto surge e sobe suavemente em vez de "piscar" pronto. */
+  animation: splash-entrada 0.6s var(--nox-ease) both;
 }
 
 .splash-logo {
   width: min(280px, 62vw);
   height: auto;
-  filter: drop-shadow(0 10px 28px var(--nox-violet-glow));
-  animation: splash-respirar 2.4s ease-in-out infinite;
+  /* Sem halo violeta: a logo aparece limpa. No lugar do "respirar" (scale),
+     um flutuar bem suave da vida a abertura sem brilhar nem latejar. */
+  animation: splash-flutuar 3.4s ease-in-out infinite;
 }
 
-/* Barra indeterminada: um trecho violeta atravessa a trilha em ciclo. */
-.splash-barra {
-  width: min(220px, 60vw);
-  height: 3px;
-  border-radius: 999px;
-  background: var(--nox-surface-2);
-  overflow: hidden;
+/* Carregamento em tres pontos: cada ponto sobe e desce com um pequeno atraso
+   em relacao ao anterior, formando a onda classica. Usado na tela de
+   carregamento e nos cartoes enquanto a capa nao chega. O violeta e' o da
+   marca, sem halo. */
+.pontos-carregando {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  height: 12px;
 }
-.splash-barra-fill {
-  display: block;
-  height: 100%;
-  width: 0;
-  border-radius: inherit;
-  background: var(--gradient);
-  transition: width 0.25s ease-out;
+.ponto-carregando {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--nox-violet-400);
+  animation: ponto-pulo 1.15s ease-in-out infinite;
 }
-/* Enquanto o servidor ainda nao informou bytes/totais, a barra fica
-   indeterminada (o mesmo vaivem de antes). */
-.splash-barra-fill.indeterminado {
-  width: 40%;
-  background: linear-gradient(90deg, transparent, var(--nox-violet-400), var(--nox-violet-300), transparent);
-  animation: splash-deslizar 1.3s ease-in-out infinite;
+.ponto-carregando:nth-child(2) { animation-delay: 0.14s; }
+.ponto-carregando:nth-child(3) { animation-delay: 0.28s; }
+
+@keyframes splash-entrada {
+  from { opacity: 0; transform: translateY(12px) scale(0.98); }
+  to   { opacity: 1; transform: none; }
+}
+@keyframes splash-flutuar {
+  0%, 100% { transform: translateY(0); }
+  50%      { transform: translateY(-6px); }
+}
+@keyframes ponto-pulo {
+  0%, 60%, 100% { transform: translateY(0); opacity: 0.45; }
+  30%           { transform: translateY(-7px); opacity: 1; }
 }
 
-.splash-texto {
-  max-width: min(360px, 80vw);
+/* Falha na carga da playlist: no lugar dos pontos, o motivo do erro e o
+   botao para voltar. */
+.splash.erro .pontos-carregando { display: none; }
+.splash-erro {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  max-width: 440px;
   text-align: center;
-  color: var(--nox-muted);
-  font-size: 11px;
+  line-height: 1.45;
+}
+.splash-erro[hidden],
+.splash-voltar[hidden] { display: none; }
+.splash-erro-titulo {
+  color: var(--nox-text);
+  font-size: 15px;
   font-weight: 600;
-  letter-spacing: 0.14em;
-  text-transform: uppercase;
-  animation: splash-pulso 1.6s ease-in-out infinite;
 }
-
-@keyframes splash-respirar {
-  0%, 100% { opacity: 0.88; transform: scale(1); }
-  50%      { opacity: 1; transform: scale(1.035); }
+.splash-erro-detalhe {
+  color: var(--nox-text-2);
+  font-size: 13px;
+  overflow-wrap: anywhere;
 }
-@keyframes splash-deslizar {
-  from { transform: translateX(-100%); }
-  to   { transform: translateX(350%); }
-}
-@keyframes splash-pulso {
-  0%, 100% { opacity: 0.55; }
-  50%      { opacity: 1; }
+.splash-erro-detalhe:empty { display: none; }
+.splash-voltar {
+  border-radius: 999px;
+  padding: 10px 24px;
+  white-space: nowrap;
 }
 
 /* ---------------- aviso de erro ---------------- */
@@ -2842,11 +3044,10 @@ body::after {
 
 /* ---------------- movimento reduzido ---------------- */
 
-/* O menu da barra usa movimento leve como parte do feedback de foco. Quem
+/* Os botoes da barra usam movimento leve como parte do feedback de foco. Quem
    pede menos movimento recebe o mesmo estado sem animacao — o anel de foco
    continua marcando onde o cursor esta. */
 @media (prefers-reduced-motion: reduce) {
-  .menu-item,
   .vod-fav { transition: none; }
   .vod-fav:hover { transform: none; }
   /* O botao de recarregar a playlist para de girar (o estado continua
@@ -2855,17 +3056,25 @@ body::after {
   /* A barra de busca abre sem crescer: o campo ja aparece com o tamanho
      final (quem nao quer movimento nao perde o controle da busca). */
   .search-field { transition: none; }
+  /* O ponto de "ao vivo" fica aceso, sem pulsar. */
+  .now-live-dot { animation: none; }
   .nav-item,
   .topbar-lupa { transition: none; }
-  .topbar-menu { transition: none; }
-  .menu-painel:not([hidden]) { animation: none; }
   .vd-backdrop:not([hidden]) { animation: none; }
-  .splash-logo, .splash-barra-fill, .splash-texto { animation: none; }
+  /* A abertura fica parada: sem flutuar da logo, sem entrada deslizante e sem
+     os pontos pulando — logo e pontos continuam visiveis. Os pontos dos
+     cartoes tambem ficam parados. */
+  .splash-logo, .ponto-carregando, .splash-conteudo { animation: none; }
   .toast-erro { animation: none; }
-  .vod-poster.is-loading::before { animation: none; }
   /* A luz ambiente para de derivar: o brilho fica parado, no lugar. Ele
      fica na forca intermediaria (sem animacao ficaria no valor maximo do
      ciclo, bem mais forte). */
   /* As estrelas ficam com brilho fixo (sem piscar) para quem pede menos movimento. */
-  body::after { animation: none; opacity: 0.6; }
+  body::after { animation: none; opacity: 0.45; }
+  .vod-card:hover .vod-poster img,
+  .vod-card:focus-visible .vod-poster img { transform: none; }
+  .skeleton::after { animation: none; }
+  /* A troca de telas aparece direto, sem deslizar. */
+  .tela-entra-direita,
+  .tela-entra-esquerda { animation: none; }
 }
