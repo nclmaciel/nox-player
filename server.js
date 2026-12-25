@@ -17,8 +17,6 @@
  *   POST /api/channels/ids                -> { ids: [...] } (canais por id)
  *   GET  /api/vod/info?id=<idCanal>       -> detalhes de filme/serie (Xtream)
  *   GET  /api/vod/covers?ids=a,b,c        -> capas das series (lote)
- *   GET  /api/vod/cast?tipo=&tmdb=        -> fotos do elenco (TMDB, chave opcional)
- *   GET/POST /api/tmdb                    -> estado/gravacao da chave do TMDB
  *   GET  /api/account?url=                -> validade da playlist (conta)
  *   GET  /api/parental                    -> estado do controle dos pais (PIN)
  *   POST /api/parental/check              -> { pin } confere o PIN
@@ -44,7 +42,6 @@ import { parseM3U, channelsOfGroup, indexPool, searchPage, seriesSearchPage, sli
 import { streamCreds, playlistCreds, matchSeries, normalizeMovie, normalizeSeries, seriesBaseName, chooseSeriesCover } from './lib/vod.js';
 import { CATEGORY_ACTIONS, normalizeCategoryList, matchCategory, organizeCategories } from './lib/categories.js';
 import { analyzeAdultContent } from './lib/adult.js';
-import { chaveTmdbValida, chaveTmdbDoAmbiente, buscarElencoTmdb } from './lib/tmdb.js';
 import { parseEpg, programmesFor, epgIdFor } from './lib/epg.js';
 import { proxyRequest } from './lib/proxy.js';
 import { fetchUpstream, fetchJson, readBuffer } from './lib/upstream.js';
@@ -165,14 +162,6 @@ function lerArquivoConfig(file) {
       return { existe: true, ok: false, data: {}, raw };
     }
   }
-  if ('tmdbApiKey' in parsed) {
-    // Chave opcional do TMDB (fotos do elenco). Aceita texto vazio (remove a
-    // chave) e os formatos v3/v4 validados por chaveTmdbValida.
-    if (typeof parsed.tmdbApiKey !== 'string') return { existe: true, ok: false, data: {}, raw };
-    if (parsed.tmdbApiKey.trim() && !chaveTmdbValida(parsed.tmdbApiKey.trim())) {
-      return { existe: true, ok: false, data: {}, raw };
-    }
-  }
   if ('parentalPinHash' in parsed && !hashPinValido(parsed.parentalPinHash)) {
     return { existe: true, ok: false, data: {}, raw };
   }
@@ -241,7 +230,6 @@ function carregarConfigInicial() {
   if (corrompido) {
     return {
       apiToken: '',
-      tmdbApiKey: '',
       parentalPinHash: hashPin('0000'),
       corrompido: true,
       recuperadoBak: false,
@@ -267,10 +255,7 @@ function carregarConfigInicial() {
   const apiToken = typeof data.apiToken === 'string' && API_TOKEN_RE.test(data.apiToken.trim())
     ? data.apiToken.trim()
     : '';
-  const tmdbApiKey = typeof data.tmdbApiKey === 'string' && chaveTmdbValida(data.tmdbApiKey.trim())
-    ? data.tmdbApiKey.trim()
-    : '';
-  return { apiToken, tmdbApiKey, parentalPinHash, corrompido: false, recuperadoBak, migrar, rawBom };
+  return { apiToken, parentalPinHash, corrompido: false, recuperadoBak, migrar, rawBom };
 }
 
 const CONFIG = carregarConfigInicial();
@@ -317,14 +302,6 @@ function saveLocalConfig(patch) {
   if (typeof novo.apiToken === 'string' && !API_TOKEN_RE.test(novo.apiToken.trim())) {
     delete novo.apiToken;
   }
-  if ('tmdbApiKey' in novo) {
-    if (typeof novo.tmdbApiKey !== 'string' || (novo.tmdbApiKey.trim() && !chaveTmdbValida(novo.tmdbApiKey.trim()))) {
-      delete novo.tmdbApiKey;
-    } else if (!novo.tmdbApiKey.trim()) {
-      // Texto vazio remove a chave gravada (em vez de guardar "").
-      delete novo.tmdbApiKey;
-    }
-  }
   const texto = `${JSON.stringify(novo, null, 2)}\n`;
   escreverAtomico(CONFIG_FILE, texto);
   // O backup guarda o mesmo ultimo conteudo bom; falha em grava-lo nao
@@ -370,17 +347,6 @@ const API_TOKEN = (() => {
   }
   return generated;
 })();
-
-/**
- * Chave do TMDB em uso: a do ambiente (`TMDB_API_KEY`) tem prioridade sobre a
- * gravada no config.json. Sem chave, o app continua funcionando: so' as fotos
- * do elenco ficam de fora.
- *
- * @returns {string}
- */
-function chaveTmdbAtual() {
-  return chaveTmdbDoAmbiente() || CONFIG.tmdbApiKey || '';
-}
 
 /**
  * O PIN informado bate com o configurado?
@@ -595,14 +561,6 @@ const VOD_LIST_MAX = 16; // categorias + listas de series (~0,5 MB por lista)
 const vodInfoCache = new Map(); // "movie:<id>" / "serie:<id>" -> { data, at }
 const vodListCache = new Map(); // base|user(:categoria) -> { data, at }
 const pendingVod = new Map(); // chave -> Promise (mesmo detalhe pedido 2x)
-
-// Fotos do elenco (TMDB): "movie:<id>" / "series:<id>" -> { data, at }.
-// O catalogo inteiro pode abrir os detalhes; sem cache, cada clique faria
-// uma consulta nova ao TMDB. O TTL e' longo: o elenco de um titulo nao muda.
-const CAST_TTL = 24 * 60 * 60 * 1000;
-const CAST_MAX = 400;
-const castCache = new Map();
-const pendingCast = new Map();
 // Dados da conta (validade da playlist): uma entrada por provedor.
 const ACCOUNT_MAX = 8;
 const accountCache = new Map(); // base|user -> { data, at }
@@ -1823,119 +1781,6 @@ async function buildVodDetail(channel) {
   });
 }
 
-/* ------------------------------------------------------------------ */
-/* fotos do elenco (TMDB)                                               */
-/* ------------------------------------------------------------------ */
-
-/** Cache das fotos do elenco, com TTL proprio (24 h). */
-function castCacheGet(key) {
-  const hit = castCache.get(key);
-  if (!hit) return null;
-  if (Date.now() - hit.at > CAST_TTL) {
-    castCache.delete(key);
-    return null;
-  }
-  return hit.data;
-}
-
-function castCachePut(key, value) {
-  castCache.delete(key);
-  castCache.set(key, { data: value, at: Date.now() });
-  while (castCache.size > CAST_MAX) castCache.delete(castCache.keys().next().value);
-}
-
-/** Deduplica a mesma consulta ao TMDB (dois cliques no mesmo titulo). */
-function withPendingCast(key, run) {
-  const inFlight = pendingCast.get(key);
-  if (inFlight) return inFlight;
-  const promise = Promise.resolve().then(run).finally(() => pendingCast.delete(key));
-  pendingCast.set(key, promise);
-  return promise;
-}
-
-/** Estado da chave do TMDB (a chave em si nunca sai do servidor). */
-function handleTmdbStatusApi(req, res) {
-  const chave = chaveTmdbAtual();
-  const origem = chaveTmdbDoAmbiente() ? 'ambiente' : (CONFIG.tmdbApiKey ? 'config' : '');
-  return sendJson(res, 200, { ok: true, configurado: Boolean(chave), origem });
-}
-
-/**
- * Grava (ou remove, com texto vazio) a chave do TMDB no config.json.
- *
- * A chave e segredo de uso local: fica no config.json do app e so' sai do
- * servidor dentro dos pedidos ao TMDB. O endpoint de status nunca a devolve.
- */
-async function handleTmdbSaveApi(req, res) {
-  if (configBloqueado) return responderConfigBloqueado(res);
-  const body = await readJsonBody(req);
-  if (!body) return sendJson(res, 400, { ok: false, error: 'Corpo JSON invalido.' });
-  const chave = String(body.chave || '').trim();
-  if (!chave) {
-    try {
-      saveLocalConfig({ tmdbApiKey: '' });
-    } catch (err) {
-      return sendJson(res, 500, { ok: false, error: `Nao foi possivel gravar o config.json: ${describeError(err)}` });
-    }
-    CONFIG.tmdbApiKey = '';
-    castCache.clear();
-    return sendJson(res, 200, { ok: true, configurado: Boolean(chaveTmdbAtual()) });
-  }
-  if (!chaveTmdbValida(chave)) {
-    return sendJson(res, 400, { ok: false, error: 'Chave do TMDB invalida: use a chave v3 ou o token v4 do site.' });
-  }
-  try {
-    saveLocalConfig({ tmdbApiKey: chave });
-  } catch (err) {
-    return sendJson(res, 500, { ok: false, error: `Nao foi possivel gravar o config.json: ${describeError(err)}` });
-  }
-  CONFIG.tmdbApiKey = chave;
-  // A chave nova muda o que o TMDB autoriza: o cache antigo nao vale mais.
-  castCache.clear();
-  return sendJson(res, 200, { ok: true, configurado: true });
-}
-
-/**
- * Fotos do elenco de um titulo: GET /api/vod/cast?tipo=movie|series&tmdb=<id>
- *
- * O id TMDB vem do proprio detalhe ja' carregado (`get_vod_info` /
- * `get_series_info`); aqui so' se consulta o TMDB e se entrega a fileira de
- * atores com retrato. Sem chave configurada, responde 503 com codigo
- * `tmdb_sem_chave`: o app entao mantem o elenco em texto.
- */
-async function handleVodCastApi(req, res, query) {
-  const tipo = (query.get('tipo') || 'movie').trim().toLowerCase();
-  if (tipo !== 'movie' && tipo !== 'series') {
-    return sendJson(res, 400, { ok: false, error: 'Tipo precisa ser movie ou series.' });
-  }
-  const tmdb = (query.get('tmdb') || '').trim();
-  if (!/^\d+$/.test(tmdb)) {
-    return sendJson(res, 400, { ok: false, error: 'Informe o id numerico do TMDB.' });
-  }
-  const chave = chaveTmdbAtual();
-  if (!chave) {
-    return sendJson(res, 503, {
-      ok: false,
-      codigo: 'tmdb_sem_chave',
-      error: 'Configure a chave do TMDB nas Configuracoes para ver as fotos do elenco.',
-    });
-  }
-  const key = `${tipo}:${tmdb}`;
-  const cached = castCacheGet(key);
-  if (cached) return sendJson(res, 200, { ok: true, elenco: cached });
-  try {
-    const elenco = await withPendingCast(key, () => buscarElencoTmdb({ tipo, tmdbId: tmdb, chave }));
-    castCachePut(key, elenco);
-    return sendJson(res, 200, { ok: true, elenco });
-  } catch (err) {
-    const status = err && err.status;
-    if (status === 401 || status === 403) {
-      return sendJson(res, 502, { ok: false, codigo: 'tmdb_chave_recusada', error: err.message || 'A chave do TMDB foi recusada.' });
-    }
-    return sendJson(res, 502, { ok: false, error: err.message || 'O TMDB nao respondeu agora.' });
-  }
-}
-
 async function handleVodInfoApi(req, res, query) {
   const id = (query.get('id') || '').trim();
   if (!id) return sendJson(res, 400, { ok: false, error: 'Informe o id do canal.' });
@@ -2601,8 +2446,6 @@ const API_METHODS = new Map([
   ['/api/channels/ids', ['POST']],
   ['/api/vod/info', ['GET', 'HEAD']],
   ['/api/vod/covers', ['GET', 'HEAD']],
-  ['/api/vod/cast', ['GET', 'HEAD']],
-  ['/api/tmdb', ['GET', 'POST']],
   ['/api/parental', ['GET', 'HEAD']],
   ['/api/parental/check', ['POST']],
   ['/api/parental/pin', ['POST']],
@@ -2688,11 +2531,6 @@ const server = http.createServer(async (req, res) => {
     }
     if (pathname === '/api/vod/info') return await handleVodInfoApi(req, res, searchParams);
     if (pathname === '/api/vod/covers') return await handleVodCoversApi(req, res, searchParams);
-    if (pathname === '/api/vod/cast') return await handleVodCastApi(req, res, searchParams);
-    if (pathname === '/api/tmdb') {
-      if (req.method === 'POST') return await handleTmdbSaveApi(req, res);
-      return handleTmdbStatusApi(req, res);
-    }
     if (pathname === '/api/parental') return handleParentalStatusApi(res);
     if (pathname === '/api/parental/check') return await handleParentalCheckApi(req, res);
     if (pathname === '/api/parental/pin') return await handleParentalPinApi(req, res);

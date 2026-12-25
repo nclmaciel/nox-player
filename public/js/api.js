@@ -79,14 +79,6 @@ const serverApi = {
   // ocupando conexao ate' o servidor responder.
   vodInfo: (id, signal) => get(`/api/vod/info?id=${encodeURIComponent(id)}`, signal ? { signal } : undefined),
   vodCovers: (ids, signal) => get(`/api/vod/covers?ids=${encodeURIComponent(ids.join(','))}`, signal ? { signal } : undefined),
-  // Fotos do elenco (TMDB): so' chegam quando ha' chave configurada; sem ela
-  // o servidor responde 503 e a pagina mantem o elenco em texto.
-  vodCast: (tipo, tmdb, signal) => get(
-    `/api/vod/cast?${new URLSearchParams({ tipo, tmdb })}`,
-    signal ? { signal } : undefined,
-  ),
-  tmdbStatus: () => get('/api/tmdb'),
-  tmdbSalvar: (chave) => post('/api/tmdb', { chave }),
   account: (url) => get(`/api/account${url ? `?url=${encodeURIComponent(url)}` : ''}`),
   epg: (url, refresh = false) => get(`/api/epg?url=${encodeURIComponent(url)}${refresh ? '&refresh=1' : ''}`),
   // O tipo real de um stream: a URL do canal nem sempre tem extensao (o

@@ -253,11 +253,6 @@ const els = {
   playlistsSenha: $('#playlists-senha'),
   playlistsEpg: $('#playlists-epg'),
   playlistsCancel: $('#playlists-cancel'),
-  // fotos do elenco (TMDB, dentro das Configuracoes)
-  tmdbStatus: $('#tmdb-status'),
-  tmdbForm: $('#tmdb-form'),
-  tmdbChave: $('#tmdb-chave'),
-  tmdbRemover: $('#tmdb-remover'),
 
   // validade da playlist em uso (Configuracoes)
   // listas do app (configuracoes): "Visto Recentemente" e "Continue Assistindo"
@@ -330,7 +325,6 @@ const els = {
   vdDuration: $('#vd-duration'),
   vdPlot: $('#vd-plot'),
   vdCast: $('#vd-cast'),
-  vdCastFotos: $('#vd-cast-fotos'),
   vdEpisodesSection: $('#vd-episodes-section'),
   vdSeasonPicker: $('#vd-season-picker'),
   vdSeasons: $('#vd-seasons'),
@@ -1440,66 +1434,6 @@ function alternarTelaCheiaPlayer() {
   }
   const alvo = els.videoWrap || els.video;
   alvo.requestFullscreen?.().catch(() => {});
-}
-
-/** Passo das setas cima/baixo no volume (mesmo incremento do slider). */
-const PASSO_VOLUME_SETA = 0.05;
-/** Quanto as setas esquerda/direita pulam no VOD, em segundos. */
-const PULO_SETA_SEGUNDOS = 10;
-
-/**
- * Sobe/desce o volume pelas setas cima/baixo.
- *
- * Seta para cima tira do mudo (preservando o volume guardado); seta para
- * baixo so' desce enquanto ha som. A barra de controles reaparece para o
- * usuario ver o novo nivel; o evento `volumechange` cuida do icone e de
- * salvar a preferencia.
- *
- * @param {number} direcao 1 sobe, -1 desce
- */
-function ajustarVolumePelasSetas(direcao) {
-  const video = els.video;
-  if (!video) return;
-  if (direcao > 0) {
-    if (video.muted) {
-      video.muted = false;
-      if (video.volume === 0) video.volume = PASSO_VOLUME_SETA;
-    } else {
-      video.volume = Math.min(1, Math.round((video.volume + PASSO_VOLUME_SETA) * 100) / 100);
-    }
-  } else {
-    if (video.muted || video.volume === 0) return;
-    const volume = Math.max(0, Math.round((video.volume - PASSO_VOLUME_SETA) * 100) / 100);
-    video.volume = volume;
-    video.muted = volume === 0;
-  }
-  atualizarIconeSom();
-  mostrarControles(true);
-}
-
-/**
- * Avanca/retrocede o VOD pelas setas esquerda/direita.
- *
- * Canais ao vivo nao tem linha do tempo para pular: nesse caso a funcao
- * devolve false para a tecla seguir o fluxo normal.
- *
- * @param {number} segundos positivo avanca, negativo retrocede
- * @returns {boolean} true quando o atalho tratou a tecla
- */
-function pularVodPelasSetas(segundos) {
-  if (playerAoVivo || !player.currentChannel) return false;
-  const video = els.video;
-  if (!video) return false;
-  const duracao = Number.isFinite(video.duration) ? video.duration : 0;
-  if (!(duracao > 0)) return false;
-  const atual = Number.isFinite(video.currentTime) ? video.currentTime : 0;
-  const destino = Math.max(0, Math.min(duracao, atual + segundos));
-  if (destino !== atual) {
-    try { video.currentTime = destino; } catch { return false; }
-    atualizarControlesVod();
-  }
-  mostrarControles(true);
-  return true;
 }
 
 /**
@@ -4433,7 +4367,6 @@ function renderSettings() {
   atualizaInfoParental();
   atualizaInfoListas();
   atualizaInfoCategorias();
-  atualizaInfoTmdb();
 }
 
 /**
@@ -4467,61 +4400,6 @@ async function atualizaInfoParental() {
   } catch {
     if (els.parentalInfo) els.parentalInfo.textContent = 'PIN das categorias adultas';
   }
-}
-
-/**
- * Estado da chave do TMDB no card "Fotos do elenco".
- *
- * A chave nunca volta do servidor: aqui so' se mostra se ela existe (ou se
- * vem da variavel de ambiente) e se as fotos vao aparecer nos detalhes.
- */
-async function atualizaInfoTmdb() {
-  if (!els.tmdbStatus) return;
-  try {
-    const info = await api.tmdbStatus();
-    const configurado = Boolean(info && info.configurado);
-    const origem = info && info.origem;
-    els.tmdbStatus.textContent = configurado
-      ? (origem === 'ambiente'
-        ? 'Chave do TMDB definida pela variavel de ambiente. As fotos do elenco vao aparecer nos detalhes.'
-        : 'Chave do TMDB salva neste computador. As fotos do elenco vao aparecer nos detalhes.')
-      : 'Sem chave do TMDB: os detalhes mostram o elenco em texto.';
-    if (els.tmdbRemover) els.tmdbRemover.hidden = !configurado || origem === 'ambiente';
-  } catch {
-    els.tmdbStatus.textContent = 'Nao foi possivel consultar o estado da chave do TMDB.';
-  }
-}
-
-if (els.tmdbForm) {
-  els.tmdbForm.addEventListener('submit', async (event) => {
-    event.preventDefault();
-    const chave = String(els.tmdbChave.value || '').trim();
-    if (!chave) {
-      toast('Cole a chave do TMDB antes de salvar.', 'error');
-      return;
-    }
-    try {
-      await api.tmdbSalvar(chave);
-      els.tmdbChave.value = '';
-      toast('Chave do TMDB salva.');
-      atualizaInfoTmdb();
-    } catch (err) {
-      toast(err.message || 'Nao foi possivel salvar a chave do TMDB.', 'error');
-    }
-  });
-}
-
-if (els.tmdbRemover) {
-  els.tmdbRemover.addEventListener('click', async () => {
-    try {
-      await api.tmdbSalvar('');
-      els.tmdbChave.value = '';
-      toast('Chave do TMDB removida.');
-      atualizaInfoTmdb();
-    } catch (err) {
-      toast(err.message || 'Nao foi possivel remover a chave do TMDB.', 'error');
-    }
-  });
 }
 
 /* ------------------------------------------------------------------ */
@@ -7367,78 +7245,6 @@ function progressDoDetalhe(detalhe) {
   return entrada;
 }
 
-/* ------------------------------------------------------------------ */
-/* fotos do elenco (TMDB)                                              */
-/* ------------------------------------------------------------------ */
-//
-// O provedor manda o elenco como texto; as fotos vem do TMDB, se o usuario
-// configurou a chave (Configuracoes > Fotos do elenco). A consulta e' feita
-// depois que o detalhe ja' aparece: sem chave, sem id TMDB ou em erro, a
-// pagina fica com o elenco em texto, exatamente como antes.
-
-/** Id do ultimo pedido de fotos: cliques rapidos no catalogo nao podem
- *  misturar dois titulos na mesma fileira. */
-let fotosElencoPedido = 0;
-
-/** Limpa a fileira de fotos (e cancela qualquer pedido em voo). */
-function esvaziarFotosElenco() {
-  fotosElencoPedido += 1;
-  if (!els.vdCastFotos) return;
-  els.vdCastFotos.replaceChildren();
-  els.vdCastFotos.hidden = true;
-}
-
-/** Desenha a fileira: foto redonda, nome e personagem. */
-function desenharFotosElenco(elenco) {
-  const alvo = els.vdCastFotos;
-  if (!alvo) return;
-  alvo.replaceChildren();
-  for (const pessoa of elenco) {
-    const card = document.createElement('div');
-    card.className = 'vd-cast-card';
-    const img = document.createElement('img');
-    img.className = 'vd-cast-foto';
-    img.src = pessoa.foto;
-    img.alt = pessoa.nome;
-    img.loading = 'lazy';
-    img.decoding = 'async';
-    // Sem foto no TMDB (ou imagem quebrada): o card some, sem buraco preto.
-    img.addEventListener('error', () => card.remove(), { once: true });
-    const nome = document.createElement('span');
-    nome.className = 'vd-cast-nome';
-    nome.textContent = pessoa.nome;
-    nome.title = pessoa.personagem ? `${pessoa.nome}: ${pessoa.personagem}` : pessoa.nome;
-    card.append(img, nome);
-    if (pessoa.personagem) {
-      const papel = document.createElement('span');
-      papel.className = 'vd-cast-papel';
-      papel.textContent = pessoa.personagem;
-      papel.title = pessoa.personagem;
-      card.append(papel);
-    }
-    alvo.append(card);
-  }
-  alvo.hidden = false;
-}
-
-/**
- * Baixa as fotos do elenco do titulo aberto (quando houver id TMDB).
- *
- * @param {object|null} dados detalhe normalizado do filme/serie
- */
-function renderElencoFotos(dados) {
-  esvaziarFotosElenco();
-  if (!dados || !dados.tmdb || (dados.tipo !== 'movie' && dados.tipo !== 'series')) return;
-  const pedido = ++fotosElencoPedido;
-  api.vodCast(dados.tipo, dados.tmdb)
-    .then((resposta) => {
-      if (pedido !== fotosElencoPedido) return;
-      const elenco = Array.isArray(resposta && resposta.elenco) ? resposta.elenco : [];
-      if (elenco.length) desenharFotosElenco(elenco);
-    })
-    .catch(() => { /* sem chave/erro: o elenco em texto ja' esta na tela */ });
-}
-
 function renderVodDetail() {
   const detalhe = state.vodDetail;
   const dados = detalhe.dados;
@@ -7475,7 +7281,6 @@ function renderVodDetail() {
     els.vdDuration.textContent = '';
     els.vdPlot.textContent = '';
     els.vdCast.textContent = '';
-    esvaziarFotosElenco();
     els.vdWatch.disabled = true;
     els.vdTrailer.hidden = true;
     els.vdSeasonPicker.hidden = true;
@@ -7531,7 +7336,6 @@ function renderVodDetail() {
     const texto = dados.diretor ? `${lista} Direção: ${dados.diretor}` : lista;
     els.vdCast.append(label, document.createTextNode(texto));
   }
-  renderElencoFotos(dados);
 
   const ehFav = state.favorites.has(detalhe.id);
   els.vdFav.setAttribute('aria-pressed', String(ehFav));
@@ -8236,20 +8040,7 @@ document.addEventListener('keydown', (event) => {
     alternarTelaCheiaPlayer();
   } else if (event.key.toLowerCase() === 'm' && !interactive) {
     els.video.muted = !els.video.muted;
-  } else if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') {
-    if (interactive) return;
-    const passo = event.key === 'ArrowRight' ? PULO_SETA_SEGUNDOS : -PULO_SETA_SEGUNDOS;
-    if (pularVodPelasSetas(passo)) event.preventDefault();
   } else if ((event.key === 'ArrowDown' || event.key === 'ArrowUp') && !interactive) {
-    // Player em cena e foco fora da lista de canais: setas verticais mexem
-    // no volume. Sobre uma linha da lista o foco continua navegando nela.
-    const emLinhaDeCanal = target && typeof target.closest === 'function' && target.closest('.channel');
-    const playerEmCena = Boolean(player.currentChannel) && !els.mainLayout.hidden;
-    if (playerEmCena && !emLinhaDeCanal) {
-      event.preventDefault();
-      ajustarVolumePelasSetas(event.key === 'ArrowUp' ? 1 : -1);
-      return;
-    }
     // Fora da aba Canais a lista esta escondida: nao roubar as setas.
     if (els.channels.hidden) return;
     const rows = [...els.channels.querySelectorAll('.channel')];
