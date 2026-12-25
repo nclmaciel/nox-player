@@ -12,23 +12,9 @@
 
 import { api } from './api.js';
 
-/** Mensagens legiveis para os erros do mpegts.js (que vem em codigo interno). */
-const MPEGTS_ERRORS = {
-  HttpStatusCodeInvalid: 'a fonte respondeu com status de erro (canal indisponível no provedor)',
-  HttpStatusCodeNotFound: 'a fonte do canal não existe mais no provedor',
-  HttpStatusCodeForbidden: 'o provedor recusou o acesso ao canal',
-  HttpStatusCodeUnauthorized: 'o provedor exigiu autenticação para este canal',
-  HttpStatusCodeRequestTimeout: 'o provedor demorou demais para responder',
-  HttpStatusCodeBadRequest: 'o provedor recusou o endereço da fonte',
-  MEDIA_ERROR: 'o navegador não conseguiu decodificar o stream',
-};
-
-function describeMpegtsError(errorType, errorDetail) {
-  const detail = MPEGTS_ERRORS[errorDetail];
-  if (detail) return detail;
-  if (errorDetail) return `${errorDetail} (${errorType})`;
-  return errorType || 'erro desconhecido';
-}
+/** Mensagens curtas para o usuario; o detalhe tecnico fica no console. */
+const ERRO_CANAL = 'Não foi possível reproduzir este canal.';
+const ERRO_ARQUIVO = 'Não foi possível reproduzir este arquivo.';
 
 export class StreamPlayer {
   constructor(video, hooks = {}) {
@@ -48,6 +34,10 @@ export class StreamPlayer {
     this.manifestTimer = null;
     // Timer da reconexao do MPEG-TS (guarded para poder cancelar no stop()).
     this.reconnectTimer = null;
+    // Timer da nova tentativa de arquivo direto (VOD) apos um erro.
+    this.directRetryTimer = null;
+    // Ja avisou o erro deste arquivo? Evita repetir o toast no mesmo erro.
+    this.directFalhou = false;
     // Contador de geracao: invalida cargas em andamento quando o usuario
     // troca de canal rapidamente (o load antigo nao pode sobrescrever o novo).
     this.generation = 0;
@@ -55,13 +45,52 @@ export class StreamPlayer {
   }
 
   bindVideoEvents() {
-    this.video.addEventListener('waiting', () => this.hooks.onStatus?.('Carregando buffer...'));
-    this.video.addEventListener('playing', () => this.hooks.onStatus?.(''));
-    this.video.addEventListener('error', () => {
-      if (this.kind === 'direct') this.hooks.onError?.('O navegador nao conseguiu reproduzir este arquivo.');
+    const video = this.video;
+    video.addEventListener('waiting', () => this.hooks.onStatus?.('Carregando buffer...'));
+    video.addEventListener('playing', () => {
+      if (video !== this.video) return;
+      // Reproducao comecou: zera o contador para que uma queda no meio do
+      // arquivo ainda ganhe as tentativas de reconexao completas.
+      this.retries = 0;
+      this.hooks.onStatus?.('');
     });
-    this.video.addEventListener('volumechange', () => {
-      this.hooks.onVolume?.(this.video.volume, this.video.muted);
+    video.addEventListener('error', () => {
+      // O <video> antigo pode emitir erro depois de ser trocado: so' vale o
+      // elemento que esta no palco agora.
+      if (video !== this.video) return;
+      if (this.kind !== 'direct') return;
+      if (this.directFalhou) return;
+      const canal = this.currentChannel;
+      // Arquivo direto (VOD) cai quando o provedor manda o proxy para um no
+      // de CDN fora do ar: o proxy devolve 502 e o <video> ve "formato
+      // invalido". Cada tentativa refaz o pedido ao provedor (novo redirect),
+      // entao vale tentar de novo antes de acusar erro para o usuario.
+      if (canal && this.retries < 1) {
+        this.retries += 1;
+        const generation = this.generation;
+        this.hooks.onStatus?.('Reconectando...');
+        if (this.directRetryTimer) clearTimeout(this.directRetryTimer);
+        this.directRetryTimer = setTimeout(() => {
+          this.directRetryTimer = null;
+          if (generation !== this.generation || this.kind !== 'direct') return;
+          if (this.currentChannel !== canal) return;
+          // URL unica por tentativa: o navegador nao reaproveita a resposta
+          // de erro anterior e busca um redirect novo no provedor.
+          video.src = `${this.proxyUrl}&r=${Date.now()}`;
+          video.preload = 'auto';
+          video.load();
+          video.play().catch(() => { /* autoplay bloqueado */ });
+        }, 900);
+        return;
+      }
+      this.directFalhou = true;
+      const detalhe = video.error ? ` (${video.error.message})` : '';
+      console.warn(`[player] arquivo direto falhou apos ${this.retries} tentativas${detalhe}`);
+      this.hooks.onError?.(ERRO_ARQUIVO);
+    });
+    video.addEventListener('volumechange', () => {
+      if (video !== this.video) return;
+      this.hooks.onVolume?.(video.volume, video.muted);
     });
   }
 
@@ -113,6 +142,10 @@ export class StreamPlayer {
     if (this.reconnectTimer) {
       clearTimeout(this.reconnectTimer);
       this.reconnectTimer = null;
+    }
+    if (this.directRetryTimer) {
+      clearTimeout(this.directRetryTimer);
+      this.directRetryTimer = null;
     }
     if (this.hls) {
       try { this.hls.destroy(); } catch { /* ignora */ }
@@ -181,19 +214,19 @@ export class StreamPlayer {
 
     if (!Hls || !Hls.isSupported()) {
       if (nativeSupport) return this.loadDirect(src);
-      this.hooks.onError?.('Este navegador nao suporta HLS e o hls.js nao esta disponivel.');
+      console.warn('[player] HLS indisponivel neste navegador.');
+      this.hooks.onError?.(ERRO_CANAL);
       return undefined;
     }
 
     this.kind = 'hls';
+    // VOD (filmes/series) e ao vivo pedem buffers diferentes: no VOD vale
+    // acumular muito mais a frente para aguentar oscilacao da rede sem travar;
+    // no ao vivo o alvo e' ficar perto da borda (2 segmentos).
+    const vod = Boolean(this.currentChannel
+      && (this.currentChannel.type === 'movie' || this.currentChannel.type === 'series'));
     const hls = new Hls({
       enableWorker: true,
-      lowLatencyMode: true,
-      // Perto da borda do vivo: 2 segmentos de alvo, 4 de limite. O hls.js
-      // acelera a reproducao (ate' 1,3x) quando o buffer fica atras.
-      liveSyncDurationCount: 2,
-      liveMaxLatencyDurationCount: 4,
-      maxLiveSyncPlaybackRate: 1.3,
       backBufferLength: 90,
       manifestLoadingTimeOut: 25000,
       manifestLoadingMaxRetry: 3,
@@ -201,6 +234,22 @@ export class StreamPlayer {
       levelLoadingMaxRetry: 4,
       fragLoadingTimeOut: 30000,
       fragLoadingMaxRetry: 6,
+      ...(vod ? {
+        // Buffer amplo do VOD: ate 120 s a frente, teto de 600 s e 256 MB de
+        // midia acumulada; o primeiro fragmento ja e' prefetchado ao abrir.
+        lowLatencyMode: false,
+        maxBufferLength: 120,
+        maxMaxBufferLength: 600,
+        maxBufferSize: 256 * 1024 * 1024,
+        startFragPrefetch: true,
+      } : {
+        lowLatencyMode: true,
+        // Perto da borda do vivo: 2 segmentos de alvo, 4 de limite. O hls.js
+        // acelera a reproducao (ate' 1,3x) quando o buffer fica atras.
+        liveSyncDurationCount: 2,
+        liveMaxLatencyDurationCount: 4,
+        maxLiveSyncPlaybackRate: 1.3,
+      }),
     });
     this.hls = hls;
 
@@ -254,8 +303,9 @@ export class StreamPlayer {
           return;
         }
         // Sem "fallback" para outro modo: o manifesto que falhou e o canal do
-        // usuario. Reportamos o erro real em vez de tocar outra coisa.
-        this.hooks.onError?.(`Falha de rede ao carregar o stream (${data.details || 'desconhecido'}).`);
+        // usuario. A mensagem na tela e' curta; o detalhe fica no console.
+        console.warn('[player] falha de rede no HLS:', data.details || 'desconhecido');
+        this.hooks.onError?.(ERRO_CANAL);
         return;
       }
       if (data.type === Hls.ErrorTypes.MEDIA_ERROR) {
@@ -264,10 +314,12 @@ export class StreamPlayer {
           hls.recoverMediaError();
           return;
         }
-        this.hooks.onError?.(`Erro de midia (${data.details || 'desconhecido'}).`);
+        console.warn('[player] erro de midia no HLS:', data.details || 'desconhecido');
+        this.hooks.onError?.(ERRO_CANAL);
         return;
       }
-      this.hooks.onError?.(`Erro de playback (${data.details || data.type}).`);
+      console.warn('[player] erro no HLS:', data.details || data.type);
+      this.hooks.onError?.(ERRO_CANAL);
     });
 
     hls.attachMedia(this.video);
@@ -292,7 +344,8 @@ export class StreamPlayer {
   /** MPEG-TS ao vivo via mpegts.js. */
   loadMpegts(src, tentativa = 0) {    const mpegts = window.mpegts;
     if (!mpegts || typeof mpegts.createPlayer !== 'function') {
-      this.hooks.onError?.('mpegts.js nao esta disponivel neste navegador.');
+      console.warn('[player] mpegts.js indisponivel neste navegador.');
+      this.hooks.onError?.(ERRO_CANAL);
       return undefined;
     }
     this.kind = 'mpegts';
@@ -330,7 +383,8 @@ export class StreamPlayer {
         }, 1500);
         return;
       }
-      this.hooks.onError?.(`Erro no stream MPEG-TS: ${describeMpegtsError(errorType, errorDetail)}.`);
+      console.warn('[player] erro no MPEG-TS:', errorType, errorDetail);
+      this.hooks.onError?.(ERRO_CANAL);
     });
     player.play().catch(() => { /* autoplay bloqueado */ });
     return undefined;
@@ -339,6 +393,10 @@ export class StreamPlayer {
   /** Arquivo direto (MP4/WebM) com suporte a Range. */
   loadDirect(src) {
     this.kind = 'direct';
+    this.directFalhou = false;
+    // VOD nativo: `preload="auto"` deixa o navegador encher o buffer o quanto
+    // antes, em vez de esperar o `play()` para comecar a baixar.
+    this.video.preload = 'auto';
     this.video.src = src;
     this.video.play().catch(() => { /* autoplay bloqueado */ });
     return undefined;

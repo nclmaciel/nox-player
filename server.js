@@ -54,6 +54,8 @@ import {
   readEpgCache,
   saveEpgCache,
   knownUrls,
+  readCoversCache,
+  saveCoversCache,
 } from './lib/diskcache.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -1803,6 +1805,29 @@ async function handleVodInfoApi(req, res, query) {
   }
 }
 
+// Cache em disco das capas resolvidas: sobrevive ao restart do servidor. Uma
+// entrada por playlist (chaveada pela URL), com TTL proprio (ver diskcache.js).
+const capasDisco = new Map(); // sourceUrl -> { id: url }
+
+async function capasDoDisco(fonte) {
+  if (!fonte) return {};
+  const memorizado = capasDisco.get(fonte);
+  if (memorizado) return memorizado;
+  const covers = await readCoversCache(fonte).catch(() => ({}));
+  capasDisco.set(fonte, covers);
+  return covers;
+}
+
+/** Acrescenta capas novas ao disco da playlist (sem duplicar as existentes). */
+async function salvarCapasNoDisco(fonte, novas) {
+  if (!fonte || !novas || !Object.keys(novas).length) return;
+  const atual = await capasDoDisco(fonte);
+  Object.assign(atual, novas);
+  try {
+    await saveCoversCache(fonte, atual);
+  } catch { /* ja contabilizado dentro de saveCoversCache */ }
+}
+
 /**
  * Capas de filmes e series em lote — SEMPRE da API do provedor; o `tvg-logo`
  * da playlist so entra se a API nao trouxer uma capa.
@@ -1814,7 +1839,10 @@ async function handleVodInfoApi(req, res, query) {
  * possivel para uma consulta atender varios ids.
  *
  * A reserva da playlist nao e' cacheada: quando a API voltar a responder,
- * a capa correta do provedor a substitui.
+ * a capa correta do provedor a substitui. Ordem de resolucao por id:
+ * cache em memoria -> cache em disco -> provedor. Falhas do provedor sao
+ * registradas no log; o que a API nao trouxe fica sem capa (o card mostra
+ * o placeholder). A reserva da playlist so aparece quando o provedor FALHA.
  *
  * @param {string[]} ids ids dos cartoes
  * @returns {Promise<Record<string, string>>} id -> url da capa
@@ -1827,7 +1855,25 @@ async function resolveSeriesCovers(ids) {
     if (cached) covers[id] = cached;
     else pendentes.push(id);
   }
+  // Segundo nivel: o disco. Sobrevive ao restart do servidor (as capas do
+  // provedor sao estaveis); o que falta aqui vai ao provedor.
+  if (pendentes.length && currentPlaylist && currentPlaylist.sourceUrl) {
+    const disco = await capasDoDisco(currentPlaylist.sourceUrl);
+    for (let i = pendentes.length - 1; i >= 0; i -= 1) {
+      const chave = pendentes[i];
+      const capa = disco[chave];
+      if (capa) {
+        covers[chave] = capa;
+        vodCachePut(vodInfoCache, `capa:${chave}`, capa, VOD_INFO_MAX, VOD_INFO_MAX_BYTES);
+        pendentes.splice(i, 1);
+      }
+    }
+  }
   if (!pendentes.length) return covers;
+
+  // Capas vindas do provedor nesta leva (as da playlist nao entram: elas nao
+  // sao persistidas, somem assim que o provedor responde de novo).
+  const descobertas = {};
 
   // Usa o logo da playlist somente quando ainda nao existe uma capa melhor.
   // A reserva nao e' cacheada: quando a API voltar a responder, a capa
@@ -1865,11 +1911,13 @@ async function resolveSeriesCovers(ids) {
       const capa = String(info.movie_image || info.cover_big || info.cover || '').trim();
       if (capa) {
         covers[id] = capa;
+        descobertas[id] = capa;
         vodCachePut(vodInfoCache, `capa:${id}`, capa, VOD_INFO_MAX, VOD_INFO_MAX_BYTES);
       } else {
         usarCapaDaPlaylist(id);
       }
-    } catch {
+    } catch (err) {
+      console.warn(`[capas] get_vod_info falhou para o filme ${id}:`, describeError(err));
       usarCapaDaPlaylist(id);
     }
   }), 4);
@@ -1881,9 +1929,12 @@ async function resolveSeriesCovers(ids) {
     const channel = currentPlaylist.byId.get(id);
     if (!channel) continue;
     const creds = providerFor(channel);
-    // Sem credenciais nao ha capa da API: a serie fica sem capa em vez de
-    // mostrar o tvg-logo da M3U (que repete cartazes entre series).
-    if (!creds) continue;
+    // Sem credenciais nao ha como consultar a API: o logo da playlist e a
+    // unica fonte de capa (melhor que nenhum).
+    if (!creds) {
+      usarCapaDaPlaylist(id);
+      continue;
+    }
     const chave = `${creds.base}|${creds.user}|${channel.group}`;
     if (!grupos.has(chave)) grupos.set(chave, { creds, canal: channel, ids: [] });
     grupos.get(chave).ids.push(id);
@@ -1895,7 +1946,12 @@ async function resolveSeriesCovers(ids) {
     try {
       const cats = await comTentativa(() => seriesCategories(grupo.creds));
       const cat = matchCategory(cats, grupo.canal.group, 70);
-      if (!cat) return; // sem categoria na API, nenhuma serie do grupo tem capa
+      if (!cat) {
+        // Sem categoria na API, nenhuma serie do grupo tem capa: avisa (uma
+        // vez por categoria por leva), em vez de sumir em silencio.
+        console.warn(`[capas] categoria "${grupo.canal.group}" sem correspondente na API (${grupo.ids.length} series sem capa).`);
+        return;
+      }
       const lista = await comTentativa(() => seriesOfCategory(grupo.creds, cat.id));
       for (const id of grupo.ids) {
         const channel = currentPlaylist.byId.get(id);
@@ -1905,12 +1961,21 @@ async function resolveSeriesCovers(ids) {
         // serie fica sem capa — nunca com o cartaz generico da M3U.
         if (!escolha.fromProvider || !escolha.url) continue;
         covers[id] = escolha.url;
+        descobertas[id] = escolha.url;
         vodCachePut(vodInfoCache, `capa:${id}`, escolha.url, VOD_INFO_MAX, VOD_INFO_MAX_BYTES);
       }
-    } catch {
-      // Categoria fora do ar: nenhuma serie do grupo recebe capa.
+    } catch (err) {
+      // Categoria fora do ar/timeout: log + reserva pelo logo da playlist,
+      // para o card nao ficar vazio ate o provedor voltar.
+      console.warn(`[capas] get_series falhou para o grupo "${grupo.canal.group}" (${grupo.ids.length} series): ${describeError(err)}. Usando o logo da playlist como reserva.`);
+      for (const id of grupo.ids) usarCapaDaPlaylist(id);
     }
   }), 4);
+
+  // Persiste as capas vindas do provedor (as reservas da playlist nao entram).
+  if (Object.keys(descobertas).length && currentPlaylist && currentPlaylist.sourceUrl) {
+    await salvarCapasNoDisco(currentPlaylist.sourceUrl, descobertas);
+  }
   return covers;
 }
 

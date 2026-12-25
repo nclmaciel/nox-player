@@ -164,12 +164,12 @@ body.nox-desktop .app > * {
 }
 
 /* O grupo do meio: a lupa e a navegacao, coladas (como na referencia).
-   Ele e' tambem a referencia do campo de busca: a barra cresce a partir da
-   lupa ate o fim da navegacao (a aba "Series"), sem passar dela.
+   Ele e' tambem a referencia do campo de busca: a barra abre sobre a area
+   da navegacao, com a mesma largura dela.
 
-   `--busca-recuo` (quanto a lupa recua para a esquerda) e `--busca-largura`
-   (quanto a barra abre) sao medidos pelo JS: em pixels a transicao anima
-   certinho, e a barra termina sempre na mesma distancia da aba "Series". */
+   `--busca-esquerda` (borda esquerda da barra) e `--busca-largura` sao
+   medidos pelo JS: em pixels a transicao anima certinho e a barra termina
+   exatamente sobre a navegacao. */
 .topbar-center {
   grid-column: 2;
   position: relative;
@@ -182,13 +182,16 @@ body.nox-desktop .app > * {
   /* Altura unica de TODOS os controles do grupo: lupa, abas, a pilula que
      desliza entre elas, o botao Ajustes e o campo de busca. */
   --topbar-ctl: 38px;
-  --busca-recuo: 0px;
+  --busca-esquerda: 0px;
   --busca-largura: 0px;
 }
 
 /* A lupa: so o icone, sem preenchimento. O hover acende um veu branco
    discreto (como na Netflix). */
 .topbar-lupa {
+  position: relative;
+  /* Acima da pilula (que vem da navegacao e passa por baixo do icone). */
+  z-index: 2;
   width: var(--topbar-ctl);
   height: var(--topbar-ctl);
   flex: none;
@@ -199,18 +202,15 @@ body.nox-desktop .app > * {
   display: grid;
   place-items: center;
   cursor: pointer;
-  transition: background 0.15s, color 0.15s, transform 0.22s cubic-bezier(0.2, 0.7, 0.3, 1);
+  transition: background 0.15s, color 0.15s;
 }
-/* Com a busca aberta a lupa vira a seta de "voltar" e desliza para a esquerda
-   ate ficar logo a esquerda da barra centralizada (com um espaco). O recuo e'
-   calculado pelo JS em pixels; o `transform` anima suave sem mexer no fluxo. */
-.topbar.buscando .topbar-lupa {
-  transform: translateX(calc(-1 * var(--busca-recuo)));
-}
-.topbar-lupa svg { width: 23px; height: 23px; }
-.topbar-lupa:hover,
+/* Com a busca aberta a lupa vira a seta de "voltar", no mesmo lugar. */
+.topbar-lupa svg { width: 24px; height: 24px; }
 .topbar-lupa:focus-visible { background: var(--nox-neutral-soft); }
 .topbar-lupa:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
+/* A lupa tambem e' alvo da pilula: apontar para ela leva o circulo branco
+   ate o botao e o icone fica escuro, como o texto do item apontado. */
+.topbar-lupa.pilula-hover { background: transparent; color: var(--nox-bg); }
 
 /* Quando o campo de busca abre, a lupa vira a seta de "voltar" (o campo esta
    aberto e ja nao cabe uma lupa ao lado dele). Na pagina de busca a seta
@@ -276,8 +276,8 @@ body.nox-desktop .app > * {
   transition: background 0.15s ease, color 0.12s ease 0.05s;
 }
 
-/* O hover de quem nao esta ativo: um veu branco discreto, sem contorno. */
-.nav-item:not(.active):hover,
+/* O foco por teclado em quem nao esta ativo: um veu branco discreto. O hover
+   nao acende veu — a propria pilula desliza ate o item sob o cursor. */
 .nav-item:not(.active):focus-visible { background: var(--nox-neutral-soft); }
 .nav-item:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
 /* O item ativo: o texto escuro sobre a pilula branca que desliza ate ele. */
@@ -285,6 +285,35 @@ body.nox-desktop .app > * {
   background: transparent;
   color: var(--nox-bg);
   transition: background 0.15s ease, color 0.15s ease 0.15s;
+}
+/* A pilula segue o cursor: o JS marca o item apontado com `pilula-hover` e o
+   nav com `em-hover`. O item apontado ganha o texto escuro e o ativo clareia,
+   como na troca de aba; o movimento fica um pouco mais curto para responder
+   ao cursor. */
+.topbar-nav.em-hover .nav-pilula {
+  transition:
+    transform 0.18s cubic-bezier(0.2, 0.7, 0.3, 1),
+    width 0.18s cubic-bezier(0.2, 0.7, 0.3, 1),
+    opacity 0.15s ease;
+}
+/* Enquanto a lupa/seta se desloca (abrir/fechar a busca), a pilula anda junto:
+   mesma duracao e mesma curva do transform da lupa. */
+.topbar-nav.seguindo-lupa .nav-pilula {
+  transition:
+    transform 0.22s cubic-bezier(0.2, 0.7, 0.3, 1),
+    width 0.22s cubic-bezier(0.2, 0.7, 0.3, 1),
+    opacity 0.15s ease;
+}
+.nav-item.pilula-hover {
+  background: transparent;
+  color: var(--nox-bg);
+}
+.topbar-nav.em-hover .nav-item.active:not(.pilula-hover) {
+  color: var(--nox-text);
+  /* Quando a pilula sai do ativo, o texto dele clareia quase na hora: com o
+     atraso de 0,15 s do estado ativo ele ficava escuro sobre o fundo escuro
+     por tempo demais. */
+  transition: background 0.15s ease, color 0.05s ease;
 }
 
 .topbar-end {
@@ -296,11 +325,29 @@ body.nox-desktop .app > * {
   gap: 12px;
 }
 
+/* Logo da marca no canto superior esquerdo da barra (primeira coluna da
+   grade). A imagem e' local (public/img/nox.png), entao o app segue offline. */
+.topbar-start {
+  grid-column: 1;
+  justify-self: start;
+  display: flex;
+  align-items: center;
+  min-width: 0;
+}
+.topbar-logo {
+  display: block;
+  height: 26px;
+  width: auto;
+  padding-left: 6px;
+  user-select: none;
+  -webkit-user-drag: none;
+}
+
 /* "Ajustes" e' um item de texto da navegacao, como os demais (a pilula
    branca desliza ate ele quando as Configuracoes estao em cena). */
 #back-home,
 #topbar-settings { flex: none; }
-.btn.icon svg { width: 19px; height: 19px; display: block; }
+.btn.icon svg { width: 20px; height: 20px; display: block; }
 
 /* Estrela de favorito: o mesmo icone em todo o app (lista de canais, busca,
  * catalogo, painel do canal e detalhes). Vazada no repouso; preenchida
@@ -320,13 +367,13 @@ body.nox-desktop .app > * {
 .vd-fav[aria-pressed="true"] .star-icon { fill: currentColor; }
 
 /* Busca no topo: o campo mora na barra, mas recolhido — o que aparece e' so
-   a lupa. Quando o usuario clica nela, a barra abre dos dois lados: a lupa
-   recua para a esquerda e o campo cresce para a direita, passando da aba
-   "Series" (a navegacao da lugar enquanto a busca esta em uso).
+   a lupa. Quando o usuario clica nela, a barra abre do centro: a lupa
+   (que vira a seta de "voltar") recua para a esquerda e o campo cresce com a
+   largura exata da navegacao (`.topbar-nav`).
 
    O campo e' posicionado em relacao ao `.topbar-center` (e nao ao
-   `#topbar-search`): assim ele cresce ate a borda direita do grupo, que e'
-   exatamente onde a aba "Series" termina. */
+   `#topbar-search`); a largura exata da navegacao e' medida pelo JS
+   (`medirBarraBusca`). */
 .topbar-search {
   display: flex;
   align-items: center;
@@ -334,9 +381,9 @@ body.nox-desktop .app > * {
 
 .search-field {
   position: absolute;
-  /* Centralizada desde o inicio: a largura anima de 0 para --busca-largura
-     sem que a posicao pule. */
-  left: 50%;
+  /* Nasce na borda esquerda da navegacao e cresce para a direita, cobrindo
+     exatamente a area dela (largura medida em pixels pelo JS). */
+  left: var(--busca-esquerda, 0);
   top: 0;
   height: var(--topbar-ctl);
   width: 0;
@@ -351,7 +398,6 @@ body.nox-desktop .app > * {
      mais um pedaco do fundo do app cobrindo a navegacao. */
   background: var(--nox-surface-1);
   border-radius: 999px;
-  transform: translateX(-50%);
   transition:
     width 0.24s cubic-bezier(0.2, 0.7, 0.3, 1),
     opacity 0.16s ease;
@@ -363,15 +409,18 @@ body.nox-desktop .app > * {
 }
 
 .topbar.buscando .search-field {
-  /* A barra ja' esta centralizada (left: 50%, translateX(-50%)); so a largura
-     anima de 0 para --busca-largura. */
+  /* A barra nasce na borda esquerda da navegacao e cresce para a direita,
+     ate cobrir exatamente a navegacao. */
   width: var(--busca-largura);
   opacity: 1;
 }
 
 /* Com o campo aberto, a navegacao da lugar para ele. `visibility` (e nao
-   `display`) mantem o espaco dela: a lupa e a barra nao se mexem. */
+   `display`) mantem o espaco dela: a lupa e a barra nao se mexem. A pilula,
+   porem, continua visivel: fica no lugar da lupa/seta, como uma aba
+   selecionada. */
 .topbar.buscando .topbar-nav { visibility: hidden; }
+.topbar.buscando .nav-pilula { visibility: visible; }
 
 /* Mais especifico que o `input[type="search"]` generico (que vem depois no
    arquivo e zeraria o padding). A barra de busca e arredondada (ponta de
@@ -395,8 +444,8 @@ body.nox-desktop .app > * {
   left: 14px;
   top: 50%;
   transform: translateY(-50%);
-  width: 18px;
-  height: 18px;
+  width: 20px;
+  height: 20px;
   color: var(--nox-text-2);
   pointer-events: none;
   /* Some enquanto o campo esta recolhido (largura 0): o icone apareceria
@@ -850,6 +899,10 @@ a.btn {
   background: var(--nox-surface-2);
 }
 .pl-add .field { flex: none; width: 100%; }
+/* Nos campos de playlist (adicionar/editar) o foco so muda a cor do contorno:
+   sem o halo de 3 px em volta da barra. */
+#playlists-form input:focus,
+.pl-edit input:focus { box-shadow: none; }
 .pl-add[hidden] { display: none; }
 .pl-tipo { display: flex; gap: 6px; }
 /* Os campos do Xtream sao um bloco proprio: aparece no lugar da URL quando o
@@ -959,7 +1012,7 @@ a.btn {
   height: 28px;
   color: var(--nox-muted);
 }
-.pl-actions .ico-btn svg { width: 15px; height: 15px; }
+.pl-actions .ico-btn svg { width: 16px; height: 16px; }
 /* A lixeira e um pouco maior: o desenho dela tem detalhes finos e fica
    apagado no tamanho dos outros icones. */
 .pl-actions .ico-btn[data-action="remove"] svg { width: 20px; height: 20px; }
@@ -1163,12 +1216,263 @@ video {
 .video-overlay[hidden] {
   display: none;
 }
-/* O overlay e' transparente ao mouse para nao atrapalhar os controles do
-   video; o botao de nova tentativa volta a receber cliques. */
-#overlay-retry {
-  pointer-events: auto;
+/* Carregando/reconectando: os tres pontos aparecem no lugar do texto. O
+   texto continua no DOM (so' para leitor de tela), sem ocupar espaco. */
+.video-overlay .pontos-carregando { display: none; gap: 10px; height: 14px; }
+.video-overlay .ponto-carregando { width: 9px; height: 9px; }
+.video-overlay.carregando .pontos-carregando { display: flex; }
+.video-overlay.carregando #overlay-text {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
 }
 
+/* Icone central de play: aparece sobre o video quando o VOD esta pausado.
+   O `translate` centra o botao; o hover so' cresce em volta do mesmo ponto.
+   A entrada e a saida animam (fade + escala), como o resto da interface. */
+.video-pause-play {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  z-index: 2;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 76px;
+  height: 76px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: rgba(var(--nox-bg-rgb), 0.58);
+  -webkit-backdrop-filter: blur(10px);
+  backdrop-filter: blur(10px);
+  color: #fff;
+  cursor: pointer;
+  opacity: 1;
+  transform: translate(-50%, -50%) scale(1);
+  transition: opacity 0.18s ease, transform 0.18s ease, background 0.15s ease;
+}
+.video-pause-play:hover {
+  background: rgba(var(--nox-bg-rgb), 0.72);
+  transform: translate(-50%, -50%) scale(1.09);
+}
+/* Estado escondido: some com fade e um leve encolhimento, em vez de sumir de
+   uma vez. Declarado depois do :hover (mesma especificidade) para vencer. */
+.video-pause-play.oculto {
+  opacity: 0;
+  pointer-events: none;
+  transform: translate(-50%, -50%) scale(0.7);
+}
+.video-pause-play:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 3px; }
+.video-pause-play svg { width: 42px; height: 42px; display: block; }
+
+/* Barra de controles do player: nos canais ao vivo mostra so' som, volume e
+   tela cheia; no VOD acrescenta play/pausa, tempo e barra de progresso.
+   Aparece ao passar o mouse ou focar pelo teclado; pausado, fica visivel. */
+.player-controls {
+  position: absolute;
+  left: 50%;
+  bottom: 12px;
+  z-index: 3;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  /* Ocupa toda a largura do player, mantendo apenas uma folga curta nas
+     laterais para o seek aproveitar o espaco em telas grandes. */
+  width: calc(100% - 24px);
+  padding: 4px 2px;
+  border: 0;
+  border-radius: 0;
+  opacity: 0;
+  pointer-events: none;
+  transform: translateX(-50%);
+  transition: opacity 0.15s ease;
+}
+/* A barra reaparece com a classe .controles-visiveis (colocada pelo JS a cada
+   movimento/clique do ponteiro, ou quando o foco entra nela pelo teclado) ou
+   com o video pausado. Sem isso ela fica escondida — ate com foco de mouse —
+   e some o cursor junto. */
+.video-wrap.controles-visiveis .player-controls,
+.video-wrap.pausado .player-controls { opacity: 1; pointer-events: auto; }
+.video-wrap.controles-ocultos,
+.video-wrap.controles-ocultos video { cursor: none; }
+.player-controls[hidden] { display: none !important; }
+.player-controls:not(.vod) .so-vod { display: none !important; }
+/* No modo VOD, mudo/volume vao para o lado direito (antes da tela cheia) e a
+   barra de volume abre para a esquerda do mudo. O seek, com flex: 1, absorve
+   a largura extra e a tela cheia continua encostada na direita. */
+.player-controls.vod #ctl-play { order: 1; }
+.player-controls.vod .ctl-tempo { order: 2; }
+.player-controls.vod .ctl-seek { order: 3; }
+.player-controls.vod .ctl-volume-grupo { order: 4; flex-direction: row-reverse; }
+.player-controls.vod #ctl-fullscreen { order: 5; }
+.ctl-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--nox-text);
+  cursor: pointer;
+}
+.ctl-btn:hover { background: var(--nox-neutral-soft); }
+.ctl-btn:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
+.ctl-btn svg { width: 20px; height: 20px; display: block; }
+#ctl-mute .icone-mudo { display: none; }
+#ctl-mute.mudo .icone-som { display: none; }
+#ctl-mute.mudo .icone-mudo { display: block; }
+#ctl-play .icone-play { display: none; }
+#ctl-play.pausado .icone-play { display: block; }
+#ctl-play.pausado .icone-pausa { display: none; }
+#ctl-fullscreen .icone-sair-tela-cheia { display: none; }
+#ctl-fullscreen.em-tela-cheia .icone-entrar-tela-cheia { display: none; }
+#ctl-fullscreen.em-tela-cheia .icone-sair-tela-cheia { display: block; }
+.ctl-tempo {
+  flex: none;
+  color: var(--nox-text);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.ctl-seek {
+  flex: 1 1 auto;
+  min-width: 80px;
+  height: 20px;
+  margin: 0;
+  cursor: pointer;
+}
+.ctl-seek:disabled { opacity: 0.45; cursor: default; }
+/* Grupo do mudo + volume: a barra de volume so' aparece quando o cursor
+   esta sobre o botao de mudo (ou quando o grupo tem o foco). Escondida, ela
+   nao ocupa espaco nem recebe cliques. */
+.ctl-volume-grupo {
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+}
+.ctl-volume {
+  flex: none;
+  width: 0;
+  height: 20px;
+  margin: 0;
+  margin-left: 0;
+  opacity: 0;
+  overflow: hidden;
+  pointer-events: none;
+  cursor: pointer;
+  transition: width 0.18s ease, opacity 0.18s ease, margin-left 0.18s ease, margin-right 0.18s ease;
+}
+.ctl-volume-grupo:hover .ctl-volume,
+.ctl-volume-grupo:has(:focus-visible) .ctl-volume {
+  width: 84px;
+  margin-left: 8px;
+  opacity: 1;
+  pointer-events: auto;
+}
+/* No VOD o grupo esta em row-reverse (volume a esquerda do mudo): o espaco
+   entre a barra e o botao fica na margem direita do slider. */
+.player-controls.vod .ctl-volume-grupo:hover .ctl-volume,
+.player-controls.vod .ctl-volume-grupo:has(:focus-visible) .ctl-volume {
+  margin-left: 0;
+  margin-right: 8px;
+}
+/* Sliders pintados a mao (a trilha cheia acompanha a parte roxa do app).
+   Sem isso o Chromium desenha uma trilha branca, fora da paleta. O --fill
+   e' a porcentagem preenchida, atualizado pelo JS a cada input/tempo. */
+.ctl-seek,
+.ctl-volume {
+  -webkit-appearance: none;
+  appearance: none;
+  background: transparent;
+}
+.ctl-seek:focus,
+.ctl-seek:focus-visible,
+.ctl-volume:focus,
+.ctl-volume:focus-visible {
+  outline: none;
+  /* Anula o anel generico de `input:focus` (sombra violeta de 3px) que
+     aparecia como um retangulo em volta do slider. */
+  box-shadow: none;
+  border-color: transparent;
+}
+.ctl-seek::-webkit-slider-runnable-track {
+  height: 4px;
+  border-radius: 999px;
+  background: linear-gradient(to right,
+    var(--accent) 0 var(--fill, 100%),
+    rgba(245, 243, 250, 0.16) var(--fill, 100%) 100%);
+}
+/* O volume usa trilha branca (o seek de progresso fica violeta). */
+.ctl-volume::-webkit-slider-runnable-track {
+  height: 4px;
+  border-radius: 999px;
+  background: linear-gradient(to right,
+    #fff 0 var(--fill, 100%),
+    rgba(245, 243, 250, 0.16) var(--fill, 100%) 100%);
+}
+.ctl-seek::-webkit-slider-thumb,
+.ctl-volume::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  width: 12px;
+  height: 12px;
+  margin-top: -4px;
+  border: 0;
+  border-radius: 50%;
+  background: #fff;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.4);
+}
+/* O thumb do progresso tem a mesma cor da trilha (violeta da marca). */
+.ctl-seek::-webkit-slider-thumb { background: var(--accent); }
+.ctl-seek::-moz-range-track,
+.ctl-volume::-moz-range-track {
+  height: 4px;
+  border-radius: 999px;
+  background: rgba(245, 243, 250, 0.16);
+}
+.ctl-seek::-moz-range-progress {
+  height: 4px;
+  border-radius: 999px;
+  background: var(--accent);
+}
+.ctl-volume::-moz-range-progress {
+  height: 4px;
+  border-radius: 999px;
+  background: #fff;
+}
+.ctl-seek::-moz-range-thumb,
+.ctl-volume::-moz-range-thumb {
+  width: 12px;
+  height: 12px;
+  border: 0;
+  border-radius: 50%;
+  background: #fff;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.4);
+}
+.ctl-seek::-moz-range-thumb { background: var(--accent); }
+@media (max-width: 560px) {
+  .player-controls.vod { gap: 6px; padding: 5px 8px; }
+  .player-controls.vod .ctl-volume { display: none; }
+}
+/* Tela cheia do player: o wrapper inteiro ocupa a tela para a barra de
+   controles propria e o icone central de pausa continuarem visiveis. */
+.video-wrap:fullscreen {
+  width: 100vw;
+  height: 100vh;
+  max-width: none;
+  aspect-ratio: auto;
+  border-radius: 0;
+  background: #000;
+}
+.video-wrap:fullscreen video { object-fit: contain; }
 .spinner {
   width: 34px;
   height: 34px;
@@ -1400,9 +1704,11 @@ video {
 }
 .layout.vod.playing .stage video { object-fit: contain; }
 
-/* Pagina de detalhes: sustitui o catalogo (grade de capas) pelo painel de
- * informacoes, mantendo as categorias a esquerda. */
-.layout.vod.vod-detail { grid-template-columns: 340px minmax(0, 1fr); }
+/* Pagina de detalhes: ocupa a tela inteira (como a tela inicial): a
+ * barra lateral de categorias e o palco somem e o painel ocupa toda a área
+ * de conteudo, abaixo da barra superior. */
+.layout.vod.vod-detail { grid-template-columns: minmax(0, 1fr); }
+.layout.vod.vod-detail .side-left,
 .layout.vod.vod-detail .side-list { display: none; }
 .layout.vod.vod-detail .stage { display: none; }
 
@@ -1454,17 +1760,13 @@ video {
   border: 0;
   border-radius: 50%;
   color: var(--nox-text);
-  font-size: 15px;
+  font-size: 16px;
   line-height: 1;
   cursor: pointer;
   opacity: 0;
-  /* A estrela cresce por `transform: scale()` (veja o :hover abaixo). Manter a
-     estrela na propria camada de composicao desde o repouso e' o que impede o
-     navegador de arredondar a posicao do desenho a cada tamanho novo: sem
-     isso, em algumas capas (~1 px, dependendo da posicao fracionaria) a
-     estrela "escorregava" para o lado enquanto aumentava. */
-  will-change: transform;
-  transition: opacity 0.15s ease, color 0.15s ease, transform 0.15s ease;
+  /* So a cor do icone anima; o fundo troca na hora (a transicao do fundo
+     translucido sobre a capa em zoom era o que tremelia). */
+  transition: color 0.16s ease;
 }
 /* Quem ja e favorito (ou esta com o mouse/teclado em cima) mostra a estrela
    de verdade — favoritado ela fica dourada (a cor semantica de favorito). */
@@ -1476,7 +1778,13 @@ video {
   opacity: 1;
 }
 .vod-fav.on { color: var(--nox-rating); }
-.vod-fav:hover { transform: scale(1.12); }
+/* Hover: a estrela ganha um fundo circular escuro translucido para destacar
+   sobre a capa clara. Sem estar favoritada, ela fica vazada em amarelo como
+   pre-visualizacao do clique. */
+.vod-fav:hover {
+  background: rgba(var(--nox-bg-rgb), 0.72);
+  color: var(--nox-rating);
+}
 .vod-fav:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 1px; }
 /* O cartao ocupa exatamente uma coluna: a largura vem do flex-basis
  * (calculado com o numero de colunas).
@@ -1590,6 +1898,9 @@ section.vod-detail[hidden] { display: none !important; }
   background: none;
   transition: background 0.16s var(--nox-ease);
 }
+/* O glifo ↩ tinha folga lateral no proprio caractere e parecia deslocado;
+   o SVG (chevron) fica no centro optico do botao (massa visual no meio). */
+.vd-hero .vd-back .vd-back-icone { width: 20px; height: 20px; display: block; }
 /* Hover: um veu cinza claro (o mesmo dos botoes do topo), sem mudar de
    tamanho. */
 .vd-hero .vd-back:hover { background: rgba(var(--nox-text-rgb), 0.16); }
@@ -1674,16 +1985,18 @@ section.vod-detail[hidden] { display: none !important; }
 }
 
 .vd-actions .vd-watch { border-radius: 999px; padding: 11px 28px; font-size: 14.5px; font-weight: 700; }
-/* Trailer e favoritar: sem contorno. O fundo escuro e o de sempre; no hover
+/* Trailer e favoritar: fundo escuro de sempre com contorno discreto; no hover
  * entra o mesmo veu cinza claro do botao de voltar. */
-.vd-actions .vd-trailer { border: 0; border-radius: 999px; padding: 10px 20px; font-size: 13.5px; background: var(--nox-surface-2); transition: background 0.16s var(--nox-ease); }
-.vd-actions .vd-fav { border: 0; border-radius: 999px; width: 42px; height: 42px; font-size: 19px; background: var(--nox-surface-2); color: var(--text); transition: background 0.16s var(--nox-ease); }
+.vd-actions .vd-trailer { display: inline-flex; align-items: center; justify-content: center; height: 42px; border: 1px solid var(--nox-line-2); border-radius: 999px; padding: 0 20px; font-size: 13.5px; background: var(--nox-surface-2); } /* fundo instantaneo: transicao translucida sobre a arte de fundo tremulava */
+.vd-actions .vd-fav { border: 1px solid var(--nox-line-2); border-radius: 999px; width: 42px; height: 42px; padding: 0; font-size: 19px; background: var(--nox-surface-2); color: var(--text); transition: color 0.16s ease; } /* fundo instantaneo pelo mesmo motivo */
 .vd-actions .vd-trailer:hover,
 .vd-actions .vd-fav:hover { background: rgba(var(--nox-text-rgb), 0.16); }
+/* Hover no favoritar: a estrela vazada fica amarela (pre-visualizacao). */
+.vd-actions .vd-fav:hover { color: var(--nox-rating); }
 .vd-actions .vd-fav[aria-pressed="true"] { color: var(--nox-rating); }
 /* A estrela e um icone (nao o glifo de texto): vazada quando o titulo nao e
  * favorito, preenchida quando e (a regra do `.star-icon` cuida do resto). */
-.vd-actions .vd-fav .star-icon { width: 21px; height: 21px; }
+.vd-actions .vd-fav .star-icon { width: 20px; height: 20px; }
 
 /* Corpo: episodios e erro (a sinopse agora fica no heroi, acima do elenco). */
 .vd-body {
@@ -1731,24 +2044,34 @@ section.vod-detail.sem-episodios .vd-hero {
 
 .vd-episodes-head { display: flex; align-items: center; gap: 16px; flex-wrap: wrap; }
 
-/* Temporada: um SELECT. Uma serie pode ter dezenas de temporadas — as
- * pilulas ocupavam a linha inteira e empurravam a grade de episodios para
- * baixo. O select fica sozinho acima da grade e troca a lista. */
-.vd-season-picker { display: flex; align-items: center; }
+/* Temporada: botoes em formato de pilula. Uma serie pode ter dezenas de
+ * temporadas; a rolagem horizontal em uma linha so mantem a grade de
+ * episodios perto do topo e nao empurra o conteudo para baixo. */
+.vd-season-picker { display: flex; align-items: center; min-width: 0; max-width: 100%; }
 
 .vd-seasons {
-  /* O `select` global ocupa a largura toda: aqui ele se ajusta ao texto. */
-  width: auto;
-  min-width: 148px;
-  /* A seta nativa do navegador fica a direita: o padding extra abre espaco
-   * para ela (o texto nao passa por baixo). */
-  padding: 6px 30px 6px 11px;
-  font-size: 13px;
-  cursor: pointer;
-  /* A lista que abre segue o tema escuro do app (o padrao do Windows seria
-   * clara). */
-  color-scheme: dark;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  max-width: 100%;
+  overflow-x: auto;
+  padding: 2px;
+  scrollbar-width: thin;
 }
+
+.vd-season {
+  flex: none;
+  padding: 6px 13px;
+  font-size: 12.5px;
+  transition:
+    background 0.16s var(--nox-ease),
+    border-color 0.16s var(--nox-ease),
+    color 0.16s var(--nox-ease);
+}
+
+.vd-season:hover { color: var(--nox-text); border-color: var(--nox-line-3); }
+.vd-season[aria-pressed="true"]:hover { color: var(--on-accent); border-color: transparent; }
+.vd-season:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
 
 .vd-episodes {
   list-style: none;
@@ -1767,8 +2090,9 @@ section.vod-detail.sem-episodios .vd-hero {
   overflow: hidden;
 }
 
-/* "Continue Assistindo": o episodio com progresso guardado fica marcado. */
-.vd-ep-row.continuar { border-color: var(--nox-line-3); box-shadow: inset 3px 0 0 var(--accent); }
+/* "Continue Assistindo": o episodio com progresso guardado fica marcado
+   apenas pelo contorno mais claro. */
+.vd-ep-row.continuar { border-color: var(--nox-line-3); }
 
 .vd-ep-btn {
   display: grid;
@@ -1821,7 +2145,7 @@ section.vod-detail.sem-episodios .vd-hero {
   right: 0;
   bottom: 0;
   height: 4px;
-  background: var(--nox-glass-4);
+  background: rgba(var(--nox-bg-rgb), 0.55);
 }
 
 .vd-ep-fill { display: block; height: 100%; background: var(--accent); }
@@ -1829,15 +2153,6 @@ section.vod-detail.sem-episodios .vd-hero {
 .vd-ep-info { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
 
 .vd-ep-head { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; }
-
-.vd-ep-num {
-  flex: none;
-  font-size: 12.5px;
-  font-weight: 700;
-  letter-spacing: 0.04em;
-  color: var(--accent-text);
-  font-variant-numeric: tabular-nums;
-}
 
 .vd-ep-title { font-size: 15px; font-weight: 600; line-height: 1.35; color: var(--nox-text); }
 
@@ -2196,10 +2511,13 @@ section.vod-detail [hidden] { display: none !important; }
   color: var(--nox-faint);
   cursor: pointer;
   padding: 0;
-  font-size: 15px;
+  font-size: 16px;
   line-height: 1;
   display: grid;
   place-items: center;
+  /* So a cor do icone anima; o fundo troca na hora (a transicao do fundo
+     translucido era o que tremelia). */
+  transition: color 0.16s ease;
 }
 
 .fav:hover { color: var(--warn); background: var(--nox-neutral-soft); }
@@ -2294,7 +2612,21 @@ section.vod-detail [hidden] { display: none !important; }
    duas linhas tem a mesma altura e nao ha salto ao digitar. */
 .search-page-body:has(.vod-grid.previa) { gap: 8px; }
 
-.search-hint { color: var(--nox-muted); font-size: 13px; }
+/* Resultados da busca surgem com um fade curto de baixo para cima; o
+   --busca-i (definido no JS) escalona a entrada dos cartoes. Vale so' quando
+   o resultado veio da digitacao (`.busca-digitada`): abrir pela lupa mostra a
+   previa direto, sem animacao. */
+.search-page.busca-digitada .chan-grid > li,
+.search-page.busca-digitada .vod-grid .vod-card {
+  animation: busca-surgir 0.3s cubic-bezier(0.2, 0.7, 0.3, 1) both;
+  animation-delay: calc(var(--busca-i, 0) * 24ms);
+}
+@keyframes busca-surgir {
+  from { opacity: 0; transform: translateY(6px); }
+  to { opacity: 1; transform: none; }
+}
+
+.search-hint { color: var(--nox-muted); font-size: 13px; text-align: center; }
 
 /* Aviso de "carregando mais resultados" (a rolagem da busca e sem fim). */
 .search-loading {
@@ -2481,7 +2813,7 @@ section.vod-detail [hidden] { display: none !important; }
    cartao fica parado, entao a animacao e' uma so. */
 .vod-card:hover,
 .vod-card:focus-visible {
-  box-shadow: 0 12px 26px rgba(var(--nox-bg-rgb), 0.45), 0 0 24px var(--nox-halo);
+  box-shadow: 0 12px 26px rgba(var(--nox-bg-rgb), 0.45);
 }
 
 /* Anel de foco de teclado: sem o contorno da capa, o foco ganha um anel
@@ -2516,7 +2848,7 @@ section.vod-detail [hidden] { display: none !important; }
 }
 
 .vod-poster img {
-  /* A capa entra por cima das iniciais (o placeholder fica atras): enquanto
+  /* A capa entra por cima do placeholder (a logo discreta fica atras): enquanto
      o CDN do provedor responde, o cartao mostra o titulo em vez de um
      retangulo vazio. O zoom curto no hover aproxima a capa sem mudar o
      layout (o cartao recorta o excesso). */
@@ -2542,7 +2874,8 @@ section.vod-detail [hidden] { display: none !important; }
    direita "encolhia" e voltava quando o cursor saia do cartao). Vale para as
    faixas da tela inicial e para o catalogo de Filmes/Series. */
 .home-faixa-trilho .vod-poster img,
-.catalog .vod-poster img {
+.catalog .vod-poster img,
+.search-page .vod-grid .vod-poster img {
   will-change: transform;
 }
 .vod-card:hover .vod-poster img,
@@ -2570,26 +2903,23 @@ section.vod-detail [hidden] { display: none !important; }
   height: 6px;
 }
 
-/* Capa comprovadamente ausente: um cartaz vazio, com moldura discreta, deixa
-   o placeholder com cara de parte da interface em vez de um retangulo liso.
-   As iniciais continuam sendo a informacao principal. */
+/* Capa comprovadamente ausente: so aqui entra o placeholder — o fundo ganha
+   um degradê sutil e a logo discreta por cima. Nos demais estados (ocioso,
+   carregando, capa presente) o cartao nao mostra marca d'agua nenhuma. */
 .vod-poster.is-missing {
-  background:
-    radial-gradient(circle at 50% 36%, rgba(var(--nox-violet-rgb), 0.12), transparent 42%),
-    linear-gradient(145deg, var(--nox-surface-2), var(--nox-surface-1));
+  background: radial-gradient(circle at 50% 42%, rgba(var(--nox-violet-rgb), 0.14), transparent 62%);
 }
 .vod-poster.is-missing::before {
-  content: '';
+  content: "";
   position: absolute;
-  left: 33%;
-  top: 17%;
-  width: 34%;
-  height: 46%;
-  border: 1px solid var(--nox-line-2);
-  border-radius: 7px;
-  background: linear-gradient(160deg, rgba(var(--nox-violet-rgb), 0.08), transparent 72%);
-  box-shadow: 0 8px 20px rgba(var(--nox-bg-rgb), 0.28);
-  opacity: 0.8;
+  left: 50%;
+  top: 42%;
+  width: 56%;
+  aspect-ratio: 3 / 1;
+  transform: translate(-50%, -50%);
+  background: url('/img/nox.png') center / contain no-repeat;
+  opacity: 0.15;
+  pointer-events: none;
 }
 
 /* "Continue Assistindo": barra de progresso sobre a capa (quanto do item ja
@@ -2684,13 +3014,13 @@ section.vod-detail [hidden] { display: none !important; }
      sem esta regra ela ficava em 340 px nas telas grandes e as duas barras
      laterais tinham tamanhos diferentes. */
   .layout.vod { grid-template-columns: 380px minmax(0, 1fr); }
-  .layout.vod.vod-detail { grid-template-columns: 380px minmax(0, 1fr); }
+  .layout.vod.vod-detail { grid-template-columns: minmax(0, 1fr); }
 }
 
 @media (max-width: 1180px) {
   .layout { grid-template-columns: 290px 350px minmax(0, 1fr); }
   .layout.vod { grid-template-columns: 290px minmax(0, 1fr); }
-  .layout.vod.vod-detail { grid-template-columns: 290px minmax(0, 1fr); }
+  .layout.vod.vod-detail { grid-template-columns: minmax(0, 1fr); }
 }
 
 /* Telas estreitas: a linha da barra aperta. Os itens da navegacao encolhem
@@ -2722,11 +3052,7 @@ section.vod-detail [hidden] { display: none !important; }
   /* No catalogo as categorias ficam acima da grade. */
   .layout.vod { grid-template-columns: 1fr; }
   .layout.vod.playing { grid-template-columns: 1fr; }
-  .layout.vod.vod-detail {
-    grid-template-columns: 1fr;
-    grid-template-rows: auto auto;
-  }
-  .layout.vod.vod-detail .side-left { max-height: 340px; }
+  .layout.vod.vod-detail { grid-template-columns: 1fr; }
   /* Detalhe estreito: heroi mais baixo e episodio com a capa menor. */
   .vd-hero { min-height: 300px; }
   .vd-ep-btn { grid-template-columns: 190px minmax(0, 1fr); gap: 14px; }
@@ -2845,17 +3171,12 @@ body::after {
   overflow: hidden;
   background: var(--nox-surface-2);
   border-radius: 10px;
+  /* Respiracao bem sutil: so a opacidade muda, sem varredura pela tela. */
+  animation: skeleton-respirar 1.8s ease-in-out infinite;
 }
-.skeleton::after {
-  content: "";
-  position: absolute;
-  inset: 0;
-  transform: translateX(-100%);
-  background: linear-gradient(90deg, transparent, rgba(var(--nox-text-rgb), 0.07), transparent);
-  animation: skeleton-brilho 1.3s ease-in-out infinite;
-}
-@keyframes skeleton-brilho {
-  to { transform: translateX(100%); }
+@keyframes skeleton-respirar {
+  0%, 100% { opacity: 0.6; }
+  50% { opacity: 1; }
 }
 .skeleton-title {
   width: 180px;
@@ -2947,9 +3268,7 @@ body::after {
 .splash-logo {
   width: min(280px, 62vw);
   height: auto;
-  /* Sem halo violeta: a logo aparece limpa. No lugar do "respirar" (scale),
-     um flutuar bem suave da vida a abertura sem brilhar nem latejar. */
-  animation: splash-flutuar 3.4s ease-in-out infinite;
+  /* Sem halo violeta e sem animacao: a logo fica parada. */
 }
 
 /* Carregamento em tres pontos: cada ponto sobe e desce com um pequeno atraso
@@ -2976,17 +3295,13 @@ body::after {
   from { opacity: 0; transform: translateY(12px) scale(0.98); }
   to   { opacity: 1; transform: none; }
 }
-@keyframes splash-flutuar {
-  0%, 100% { transform: translateY(0); }
-  50%      { transform: translateY(-6px); }
-}
 @keyframes ponto-pulo {
   0%, 60%, 100% { transform: translateY(0); opacity: 0.45; }
   30%           { transform: translateY(-7px); opacity: 1; }
 }
 
-/* Falha na carga da playlist: no lugar dos pontos, o motivo do erro e o
-   botao para voltar. */
+/* Falha na carga da playlist: no lugar dos pontos, o motivo do erro. A tela
+   some sozinha depois de alguns instantes (sem botao). */
 .splash.erro .pontos-carregando { display: none; }
 .splash-erro {
   display: flex;
@@ -2997,8 +3312,7 @@ body::after {
   text-align: center;
   line-height: 1.45;
 }
-.splash-erro[hidden],
-.splash-voltar[hidden] { display: none; }
+.splash-erro[hidden] { display: none; }
 .splash-erro-titulo {
   color: var(--nox-text);
   font-size: 15px;
@@ -3010,36 +3324,60 @@ body::after {
   overflow-wrap: anywhere;
 }
 .splash-erro-detalhe:empty { display: none; }
-.splash-voltar {
-  border-radius: 999px;
-  padding: 10px 24px;
-  white-space: nowrap;
-}
 
 /* ---------------- aviso de erro ---------------- */
 
 /* So erros aparecem na tela (canto inferior direito): sucesso e informacao
-   continuam apenas no leitor de tela. */
+   continuam apenas no leitor de tela. O aviso e' um cartao flutuante de vidro
+   com icone de alerta, contorno tingido de vermelho e sombra suave. */
 .toast-erro {
   position: fixed;
-  right: 18px;
-  bottom: 18px;
+  right: 20px;
+  bottom: 20px;
   z-index: 40;
-  max-width: 420px;
-  padding: 11px 14px;
-  border-radius: 10px;
-  background: var(--nox-surface-3);
-  border: 1px solid var(--nox-line-2);
-  border-left: 3px solid var(--nox-err);
-  box-shadow: var(--nox-e3);
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  max-width: min(380px, calc(100vw - 40px));
+  padding: 12px 16px 12px 12px;
+  border-radius: var(--nox-radius-md);
+  background: color-mix(in srgb, var(--nox-surface-2) 86%, transparent);
+  -webkit-backdrop-filter: blur(18px) saturate(1.3);
+  backdrop-filter: blur(18px) saturate(1.3);
+  border: 1px solid var(--nox-err-line);
+  box-shadow:
+    0 18px 44px rgba(0, 0, 0, 0.48),
+    0 2px 8px rgba(0, 0, 0, 0.3),
+    inset 0 1px 0 rgba(245, 243, 250, 0.06);
   color: var(--nox-text);
   font-size: 13px;
-  animation: toast-erro-entrar 0.18s ease-out;
+  font-weight: 500;
+  line-height: 1.45;
+  letter-spacing: 0.005em;
+  animation: toast-erro-entrar 0.26s cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+/* O icone de alerta: circulo tingido de vermelho com um "!" em SVG local. */
+.toast-erro::before {
+  content: "";
+  flex: none;
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  background:
+    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23f87171' stroke-width='2.2' stroke-linecap='round'%3E%3Cpath d='M12 7.5v6'/%3E%3Ccircle cx='12' cy='16.8' r='1.1' fill='%23f87171' stroke='none'/%3E%3C/svg%3E")
+    center / 15px 15px no-repeat,
+    var(--nox-err-soft);
+  border: 1px solid var(--nox-err-line);
 }
 .toast-erro[hidden] { display: none; }
+/* Saida: some descendo de leve antes de sair de cena (o JS espera a animacao). */
+.toast-erro.saindo { animation: toast-erro-sair 0.18s ease-in forwards; pointer-events: none; }
 
 @keyframes toast-erro-entrar {
-  from { transform: translateY(8px); opacity: 0; }
+  from { transform: translateY(12px) scale(0.96); opacity: 0; }
+}
+@keyframes toast-erro-sair {
+  to { transform: translateY(6px) scale(0.98); opacity: 0; }
 }
 
 /* ---------------- movimento reduzido ---------------- */
@@ -3048,8 +3386,12 @@ body::after {
    pede menos movimento recebe o mesmo estado sem animacao — o anel de foco
    continua marcando onde o cursor esta. */
 @media (prefers-reduced-motion: reduce) {
+  .fav,
   .vod-fav { transition: none; }
-  .vod-fav:hover { transform: none; }
+  .player-controls { transition: none; }
+  .ctl-volume { transition: none; }
+  .video-pause-play { transition: none; }
+  .video-pause-play:hover { transform: translate(-50%, -50%); }
   /* O botao de recarregar a playlist para de girar (o estado continua
      visivel pelo botao apagado). */
   .ico-btn.carregando svg { animation: none; }
@@ -3060,12 +3402,17 @@ body::after {
   .now-live-dot { animation: none; }
   .nav-item,
   .topbar-lupa { transition: none; }
+  /* A pilula tambem nao desliza (troca de aba, hover e retorno da lupa). */
+  .nav-pilula,
+  .topbar-nav.em-hover .nav-pilula,
+  .topbar-nav.seguindo-lupa .nav-pilula { transition: none; }
   .vd-backdrop:not([hidden]) { animation: none; }
   /* A abertura fica parada: sem flutuar da logo, sem entrada deslizante e sem
      os pontos pulando — logo e pontos continuam visiveis. Os pontos dos
      cartoes tambem ficam parados. */
   .splash-logo, .ponto-carregando, .splash-conteudo { animation: none; }
-  .toast-erro { animation: none; }
+  .toast-erro,
+  .toast-erro.saindo { animation: none; }
   /* A luz ambiente para de derivar: o brilho fica parado, no lugar. Ele
      fica na forca intermediaria (sem animacao ficaria no valor maximo do
      ciclo, bem mais forte). */
@@ -3073,7 +3420,10 @@ body::after {
   body::after { animation: none; opacity: 0.45; }
   .vod-card:hover .vod-poster img,
   .vod-card:focus-visible .vod-poster img { transform: none; }
-  .skeleton::after { animation: none; }
+  .skeleton { animation: none; }
+  /* Resultados da busca aparecem direto, sem fade nem deslocamento. */
+  .search-page.busca-digitada .chan-grid > li,
+  .search-page.busca-digitada .vod-grid .vod-card { animation: none; }
   /* A troca de telas aparece direto, sem deslizar. */
   .tela-entra-direita,
   .tela-entra-esquerda { animation: none; }

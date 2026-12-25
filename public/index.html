@@ -53,7 +53,6 @@
         <strong class="splash-erro-titulo">Não foi possível carregar a playlist.</strong>
         <span class="splash-erro-detalhe" id="splash-erro-detalhe"></span>
       </div>
-      <button type="button" class="btn primary splash-voltar" id="splash-voltar" hidden>Voltar</button>
     </div>
   </div>
 
@@ -67,6 +66,12 @@
          o usuario pedir a busca (clique na lupa ou atalho "/"). Assim a barra
          fica igual em todas as telas, como na referencia. -->
     <header class="topbar compact" id="app-topbar">
+      <!-- A logo da marca no canto superior esquerdo (imagem local, sem
+           dependencia externa). -->
+      <div class="topbar-start">
+        <img class="topbar-logo" src="/img/nox.png" alt="Nox Player" />
+      </div>
+
       <div class="topbar-center">
         <!-- A busca: recolhida, ela e' so a lupa. Quando o usuario clica, a
              barra cresce a partir dela e a lupa vira a seta de "voltar" (que
@@ -75,10 +80,10 @@
         <div class="topbar-search" id="topbar-search">
           <button type="button" class="topbar-lupa" id="topbar-lupa" title="Buscar" aria-label="Buscar" aria-expanded="false" aria-controls="search">
             <svg class="lupa-icone" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-              <circle cx="11" cy="11" r="6.5" /><path d="M20.5 20.5l-5-5" />
+              <circle cx="10.9" cy="10.9" r="6.5" /><path d="M20.4 20.4l-5-5" />
             </svg>
             <svg class="voltar-icone" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-              <path d="M15 5l-7 7 7 7" />
+              <path d="M15.25 5l-7 7 7 7" />
             </svg>
           </button>
 
@@ -88,7 +93,7 @@
                  decorativa (a busca acontece enquanto o usuario digita), por
                  isso aria-hidden. -->
             <svg class="search-lupa" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-              <circle cx="11" cy="11" r="6.5" /><path d="M20.5 20.5l-5-5" />
+              <circle cx="10.9" cy="10.9" r="6.5" /><path d="M20.4 20.4l-5-5" />
             </svg>
             <input id="search" type="search" placeholder="Buscar" spellcheck="false" autocomplete="off" />
           </div>
@@ -155,20 +160,20 @@
             <ul class="channels" id="channels" role="listbox" aria-label="Lista de canais"></ul>
             <div class="catalog" id="catalog" role="listbox" aria-label="Catálogo de filmes e séries" hidden></div>
             <div class="empty" id="empty" hidden>
-              <!-- Icones do vazio no catalogo: claquete para Filmes, TV para
-                   Series (em Canais o palco ja' tem o proprio icone de TV). -->
+              <!-- Icones do vazio no catalogo: claquete para Filmes, pilha de
+                   episodios com play para Series (em Canais o palco ja' tem o
+                   proprio icone de TV). -->
               <svg class="empty-icone empty-icone-movie" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">
-                <path d="M20.2 6 3 11l-.9-2.4c-.3-1.1.3-2.2 1.3-2.5l13.5-4c1.1-.3 2.2.3 2.5 1.3Z"></path>
-                <path d="m6.2 5.3 3.1 3.9"></path>
-                <path d="m12.4 3.4 3.1 4"></path>
-                <path d="M3 11h18v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"></path>
+                <path d="M20.5 6.7 3.3 11.7l-.9-2.4c-.3-1.1.3-2.2 1.3-2.5l13.5-4c1.1-.3 2.2.3 2.5 1.3Z"></path>
+                <path d="m6.5 6 3.1 3.9"></path>
+                <path d="m12.7 4.1 3.1 4"></path>
+                <path d="M3.3 11.7h18v8a2 2 0 0 1-2 2H5.3a2 2 0 0 1-2-2Z"></path>
               </svg>
               <svg class="empty-icone empty-icone-series" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">
-                <rect x="3" y="5" width="18" height="14" rx="2"></rect>
-                <path d="M7 9h10"></path>
-                <path d="M7 12h10"></path>
-                <path d="M7 15h6"></path>
-                <path d="M15 13.5v3l2.5-1.5-2.5-1.5Z" fill="currentColor" stroke="none"></path>
+                <path d="M7.5 4h9"></path>
+                <path d="M5.5 6.5h13"></path>
+                <rect x="3" y="9" width="18" height="11" rx="2.5"></rect>
+                <path d="M10.5 12.2 14.3 14.5l-3.8 2.3Z" fill="currentColor" stroke="none"></path>
               </svg>
               <span class="empty-texto" id="empty-texto">Adicione uma playlist para começar a assistir</span>
             </div>
@@ -179,7 +184,11 @@
           <div class="vd-hero">
             <img class="vd-backdrop" id="vd-backdrop" alt="" hidden />
             <div class="vd-tint" aria-hidden="true"></div>
-            <button type="button" class="btn ghost vd-back" id="vd-back" title="Voltar ao catálogo">↩</button>
+            <button type="button" class="btn ghost vd-back" id="vd-back" title="Voltar ao catálogo">
+              <svg class="vd-back-icone" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M15.25 5l-7 7 7 7" />
+              </svg>
+            </button>
             <div class="vd-hero-body">
               <h2 class="vd-title" id="vd-title"></h2>
               <p class="vd-kicker" id="vd-kicker"></p>
@@ -202,7 +211,7 @@
             <section class="vd-episodes-section" id="vd-episodes-section" hidden aria-label="Episódios">
               <div class="vd-episodes-head">
                 <div class="vd-season-picker" id="vd-season-picker" hidden>
-                  <select class="vd-seasons" id="vd-seasons" aria-label="Temporada"></select>
+                  <div class="vd-seasons" id="vd-seasons" role="group" aria-label="Temporada"></div>
                 </div>
               </div>
               <ul class="vd-episodes" id="vd-episodes" role="list" hidden></ul>
@@ -215,8 +224,8 @@
           <!-- Estado vazio do palco: convite discreto em vez de um buraco preto. -->
           <div class="stage-vazio" id="stage-vazio">
             <svg class="stage-vazio-icone" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">
-              <rect x="2.5" y="6.5" width="19" height="13" rx="2.5"></rect>
-              <path d="M8 3l4 3 4-3"></path>
+              <rect x="2.5" y="6.75" width="19" height="13" rx="2.5"></rect>
+              <path d="M8 3.25l4 3 4-3"></path>
             </svg>
             <p class="stage-vazio-titulo">Adicione uma playlist para começar a assistir.</p>
           </div>
@@ -226,11 +235,62 @@
           </div>
 
           <div class="video-wrap">
-            <video id="video" controls playsinline preload="none"></video>
+            <video id="video" playsinline preload="none"></video>
             <div class="video-overlay" id="video-overlay" hidden>
-              <span id="overlay-text">Carregando…</span>
-              <button type="button" class="btn primary" id="overlay-retry" hidden>
-                Tentar novamente
+              <!-- Carregando/reconectando: os tres pontos animados substituem o
+                   texto; o texto fica so' para leitor de tela. -->
+              <span class="pontos-carregando" aria-hidden="true">
+                <span class="ponto-carregando"></span>
+                <span class="ponto-carregando"></span>
+                <span class="ponto-carregando"></span>
+              </span>
+              <span id="overlay-text" aria-live="polite">Carregando…</span>
+            </div>
+            <!-- Icone central de play: aparece quando o VOD pausa e retoma ao clique. -->
+            <button type="button" class="video-pause-play oculto" id="video-pause-play" aria-label="Reproduzir" title="Reproduzir" aria-hidden="true" tabindex="-1">
+              <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+                <path d="M8 5.2v13.6L19 12z" fill="currentColor" />
+              </svg>
+            </button>
+            <!-- Barra de controles propria do player. Nos canais ao vivo ficam
+                 so' som, volume e tela cheia; no VOD entram tambem play/pausa,
+                 tempo e barra de progresso. Sem o menu de tres pontos. -->
+            <div class="player-controls" id="player-controls" hidden>
+              <!-- Nos canais ao vivo, mudo/volume no canto esquerdo; no VOD eles
+                   ficam no canto direito (antes da tela cheia), com a barra de
+                   volume abrindo para a esquerda do mudo. -->
+              <span class="ctl-volume-grupo">
+                <button type="button" class="ctl-btn" id="ctl-mute" aria-label="Silenciar" title="Silenciar">
+                  <svg class="icone-som" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <path d="M4 9.5h3.5L12 5.5v13l-4.5-4H4z" />
+                    <path d="M14.7 9a4.2 4.2 0 0 1 0 6" />
+                    <path d="M17.2 6.5a7.5 7.5 0 0 1 0 11" />
+                  </svg>
+                  <svg class="icone-mudo" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <path d="M4 9.5h3.5L12 5.5v13l-4.5-4H4z" />
+                    <path d="M15.7 9.5l5 5M20.7 9.5l-5 5" />
+                  </svg>
+                </button>
+                <input type="range" class="ctl-volume" id="ctl-volume" min="0" max="1" step="0.05" value="1" aria-label="Volume" />
+              </span>
+              <button type="button" class="ctl-btn so-vod" id="ctl-play" aria-label="Pausar" title="Pausar">
+                <svg class="icone-pausa" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true" focusable="false">
+                  <rect x="7" y="5" width="3.4" height="14" rx="1"></rect>
+                  <rect x="13.6" y="5" width="3.4" height="14" rx="1"></rect>
+                </svg>
+                <svg class="icone-play" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true" focusable="false">
+                  <path d="M8 5.2v13.6L19 12z"></path>
+                </svg>
+              </button>
+              <span class="ctl-tempo so-vod" id="ctl-tempo">00:00 / 00:00</span>
+              <input type="range" class="ctl-seek so-vod" id="ctl-seek" min="0" max="1000" step="1" value="0" aria-label="Progresso do vídeo" />
+              <button type="button" class="ctl-btn" id="ctl-fullscreen" aria-label="Tela cheia" title="Tela cheia">
+                <svg class="icone-entrar-tela-cheia" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5" />
+                </svg>
+                <svg class="icone-sair-tela-cheia" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M9 4v5H4M15 4v5h5M9 20v-5H4M15 20v-5h5" />
+                </svg>
               </button>
             </div>
           </div>

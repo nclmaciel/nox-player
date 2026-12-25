@@ -41,6 +41,10 @@ window.addEventListener('error', (event) => {
   // Erro de rede de um <img> (capa que nao existe) nao e' falha do app: o
   // proprio elemento trata com o placeholder.
   if (event && event.target && event.target !== window && event.target.tagName === 'IMG') return;
+  // O ResizeObserver avisa quando um callback muda o layout no mesmo quadro.
+  // E' um aviso benigno do proprio navegador (e nao uma falha do app) e nao
+  // pode virar toast de erro.
+  if (/ResizeObserver loop/i.test(String(event.message || ''))) return;
   console.error('[erro inesperado]', event.error || event.message);
   toast('Algo deu errado no player. Se continuar, recarregue a pagina.', 'error');
 });
@@ -193,9 +197,17 @@ const els = {
   empty: $('#empty'),
   emptyText: $('#empty-texto'),
   video: $('#video'),
+  videoWrap: $('.video-wrap'),
   overlay: $('#video-overlay'),
   overlayText: $('#overlay-text'),
-  overlayRetry: $('#overlay-retry'),
+  pausePlay: $('#video-pause-play'),
+  playerControls: $('#player-controls'),
+  ctlPlay: $('#ctl-play'),
+  ctlTempo: $('#ctl-tempo'),
+  ctlSeek: $('#ctl-seek'),
+  ctlMute: $('#ctl-mute'),
+  ctlVolume: $('#ctl-volume'),
+  ctlFullscreen: $('#ctl-fullscreen'),
   nowLogo: $('#now-logo'),
   nowLiveDot: $('#now-live-dot'),
   nowTitle: $('#now-title'),
@@ -535,11 +547,10 @@ function starIcon() {
   svg.setAttribute('focusable', 'false');
   svg.classList.add('star-icon');
   const path = document.createElementNS(ns, 'path');
-  // O traco da estrela nasce 0,9 unidade ACIMA do centro do viewBox (o ponto
-  // de cima fica em y=2.5 e a ponta de baixo em y=19.69, centro 11.1): o
-  // glifo aparecia um pouco acima do meio do botao. O traco abaixo (centro em
-  // y=12) centraliza a estrela dentro do botao em todo o app.
-  path.setAttribute('d', 'M12 3.4l2.29 6.34 6.75.22-5.33 4.15 1.87 6.48L12 16.8l-5.58 3.79 1.87-6.48-5.33-4.15 6.75-.22z');
+  // O peso visual da estrela fica abaixo do centro do viewBox (duas pontas
+  // embaixo contra uma em cima). O desenho sobe 0,9 unidade para a massa
+  // visual ficar em y=12, centralizada opticamente no botao.
+  path.setAttribute('d', 'M12 2.5l2.29 6.34 6.75.22-5.33 4.15 1.87 6.48L12 15.9l-5.58 3.79 1.87-6.48-5.33-4.15 6.75-.22z');
   svg.appendChild(path);
   return svg;
 }
@@ -1203,6 +1214,19 @@ function announce(message) {
   if (alvo) alvo.textContent = String(message || '');
 }
 
+let toastSaidaTimer = null;
+
+/** Esconde o aviso de erro depois da animacao de saida. */
+function esconderToastErro() {
+  if (!toastErro || toastErro.hidden) return;
+  clearTimeout(toastSaidaTimer);
+  toastErro.classList.add('saindo');
+  toastSaidaTimer = setTimeout(() => {
+    toastErro.hidden = true;
+    toastErro.classList.remove('saindo');
+  }, 180);
+}
+
 function toast(message, kind = 'info') {
   if (!message) return;
   announce(message);
@@ -1213,10 +1237,16 @@ function toast(message, kind = 'info') {
     toastErro.setAttribute('role', 'alert');
     document.body.appendChild(toastErro);
   }
+  clearTimeout(toastTimer);
+  clearTimeout(toastSaidaTimer);
+  toastErro.classList.remove('saindo');
   toastErro.textContent = message;
   toastErro.hidden = false;
-  clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => { toastErro.hidden = true; }, 7000);
+  // Recomeca a entrada mesmo quando um erro chega por cima de outro aviso.
+  toastErro.style.animation = 'none';
+  void toastErro.offsetWidth;
+  toastErro.style.animation = '';
+  toastTimer = setTimeout(esconderToastErro, 7000);
 }
 
 function setStatus(message, kind = 'info') {
@@ -1252,20 +1282,213 @@ function formatRange(start, stop) {
  *
  * @param {string} [message] vazio esconde o overlay
  */
-function statusPlayer(message = '', retry = false) {
+function statusPlayer(message = '') {
+  els.overlay.classList.remove('carregando');
   els.overlayText.textContent = message;
   els.overlay.hidden = !message;
-  // O botao so aparece para falha definitiva: mensagens de transicao
-  // ("Conectando...", "Reconectando 1/3") nao oferecem nova tentativa.
-  els.overlayRetry.hidden = !retry;
+  atualizarIconePausa();
+}
+
+/**
+ * Estado de carregando/reconectando do player: mostra os tres pontos
+ * animados em vez da mensagem (o texto fica so' para leitor de tela).
+ *
+ * @param {string} [message] vazio esconde o overlay
+ */
+function statusPlayerCarregando(message = '') {
+  els.overlay.classList.toggle('carregando', Boolean(message));
+  els.overlayText.textContent = message;
+  els.overlay.hidden = !message;
+  atualizarIconePausa();
+}
+
+/** Verdadeiro quando o canal tocando e' um VOD (filme/serie). */
+function ehCanalVod(canal) {
+  return Boolean(canal && (canal.type === 'movie' || canal.type === 'series'));
+}
+
+// O player esta' em um canal ao vivo? Nos canais os controles nativos saem
+// (nada de pausa nem tres pontos) e entram os controles proprios.
+let playerAoVivo = false;
+
+// Ultimo playback falhou? O icone central de play nao aparece atras do aviso.
+let playerComErro = false;
+
+/** Mostra/esconde o icone central de play conforme o VOD estar pausado. */
+function atualizarIconePausa() {
+  const botao = els.pausePlay;
+  if (!botao) return;
+  const video = els.video;
+  const mostrar = !playerAoVivo
+    && !playerComErro
+    && Boolean(video)
+    && video.paused
+    && !video.ended
+    && video.readyState >= 2
+    && Boolean(els.overlay && els.overlay.hidden);
+  // Em vez de `hidden` (some de uma vez), a classe `oculto` anima a saida:
+  // o icone some com fade + escala (ver o CSS de .video-pause-play).
+  botao.classList.toggle('oculto', !mostrar);
+  botao.setAttribute('aria-hidden', String(!mostrar));
+  botao.tabIndex = mostrar ? 0 : -1;
+  // Pausado, a barra de controles fica sempre visivel junto com o icone.
+  els.videoWrap?.classList.toggle('pausado', mostrar);
+  if (els.ctlPlay && !playerAoVivo && video) {
+    const pausado = video.paused || video.ended;
+    els.ctlPlay.classList.toggle('pausado', pausado);
+    const rotulo = pausado ? 'Reproduzir' : 'Pausar';
+    els.ctlPlay.setAttribute('aria-label', rotulo);
+    els.ctlPlay.title = rotulo;
+  }
+}
+
+/** Atualiza o icone/rotulo de som conforme o estado do <video>. */
+function atualizarIconeSom() {
+  if (!els.ctlMute) return;
+  const video = els.video;
+  const mudo = !video || video.muted || video.volume === 0;
+  els.ctlMute.classList.toggle('mudo', mudo);
+  const rotulo = mudo ? 'Ativar som' : 'Silenciar';
+  els.ctlMute.setAttribute('aria-label', rotulo);
+  els.ctlMute.title = rotulo;
+  if (els.ctlVolume && document.activeElement !== els.ctlVolume) {
+    // Mudo mostra a barra em 0; o volume real fica guardado no <video>
+    // (`volume` permanece intacto enquanto `muted` esta' ligado).
+    els.ctlVolume.value = String(video && !mudo ? video.volume : 0);
+    pintarRange(els.ctlVolume);
+  }
+}
+
+/** Tempo atual e duracao no formato mm:ss / h:mm:ss. */
+function pintarTempoVod(video) {
+  if (!els.ctlTempo || !video) return;
+  const duracao = Number.isFinite(video.duration) ? video.duration : 0;
+  const posicao = Number.isFinite(video.currentTime) ? video.currentTime : 0;
+  els.ctlTempo.textContent = `${formatClock(posicao)} / ${formatClock(duracao)}`;
+}
+
+// O usuario esta' arrastando a barra de progresso? Enquanto sim, o
+// timeupdate nao pode puxar o polegar de volta para a posicao antiga.
+let arrastandoSeek = false;
+
+/** Atualiza a parte preenchida de um slider (variavel --fill usada na trilha). */
+function pintarRange(input) {
+  if (!input) return;
+  const min = Number(input.min) || 0;
+  const max = Number(input.max) || 1;
+  const valor = Number(input.value);
+  const pct = max > min ? ((valor - min) / (max - min)) * 100 : 0;
+  input.style.setProperty('--fill', `${pct}%`);
+}
+
+// Auto-ocultar da barra de controles durante a reproducao: ela aparece com
+// qualquer movimento/clique do ponteiro e some 2,6s depois. Pausado, fica
+// sempre visivel. As classes `controles-visiveis`/`controles-ocultos` no
+// wrapper dirigem a visibilidade (e o cursor).
+const CONTROLES_AUTO_HIDE_MS = 2600;
+let controlesOcultosTimer = 0;
+
+function mostrarControles(agendar = true) {
+  const wrap = els.videoWrap;
+  if (!wrap) return;
+  wrap.classList.add('controles-visiveis');
+  wrap.classList.remove('controles-ocultos');
+  window.clearTimeout(controlesOcultosTimer);
+  if (!agendar || arrastandoSeek) return;
+  const video = els.video;
+  if (!video || video.paused || video.ended) return;
+  controlesOcultosTimer = window.setTimeout(ocultarControles, CONTROLES_AUTO_HIDE_MS);
+}
+
+function ocultarControles() {
+  const wrap = els.videoWrap;
+  if (!wrap) return;
+  const video = els.video;
+  // Pausado/terminado (ou arrastando a barra de progresso): a barra fica visivel.
+  if ((video && (video.paused || video.ended)) || arrastandoSeek) return;
+  wrap.classList.remove('controles-visiveis');
+  wrap.classList.add('controles-ocultos');
+}
+
+/** Atualiza tempo, barra de progresso e botao de play do VOD. */
+function atualizarControlesVod() {
+  if (playerAoVivo) return;
+  const video = els.video;
+  if (!video) return;
+  const duracao = Number.isFinite(video.duration) ? video.duration : 0;
+  const posicao = Number.isFinite(video.currentTime) ? video.currentTime : 0;
+  pintarTempoVod(video);
+  if (els.ctlSeek && !arrastandoSeek) {
+    els.ctlSeek.value = String(duracao > 0 ? Math.round((posicao / duracao) * 1000) : 0);
+    els.ctlSeek.disabled = !(duracao > 0);
+    pintarRange(els.ctlSeek);
+  }
+  atualizarIconePausa();
+}
+
+/** Troca tela cheia no wrapper do player (mantem os controles visiveis). */
+function alternarTelaCheiaPlayer() {
+  if (document.fullscreenElement) {
+    document.exitFullscreen?.().catch(() => {});
+    return;
+  }
+  const alvo = els.videoWrap || els.video;
+  alvo.requestFullscreen?.().catch(() => {});
+}
+
+/**
+ * Liga o modo de controles do playback.
+ *
+ * Canais ao vivo: barra propria so' com som, volume e tela cheia (sem pausa
+ * e sem tres pontos). VOD: a mesma barra ganha play/pausa, tempo e barra de
+ * progresso. O `<video>` nunca usa os controles nativos, entao o menu de tres
+ * pontos nao existe em nenhum dos dois modos e o icone central de pausa
+ * aparece tambem em tela cheia.
+ */
+function aplicarControlesDoPlayback(video, canal) {
+  const aoVivo = !ehCanalVod(canal);
+  playerAoVivo = aoVivo;
+  video.controls = false;
+  if (els.playerControls) {
+    els.playerControls.hidden = false;
+    els.playerControls.classList.toggle('vod', !aoVivo);
+  }
+  video.addEventListener('volumechange', atualizarIconeSom);
+  atualizarIconeSom();
+  pintarRange(els.ctlVolume);
+  pintarRange(els.ctlSeek);
+  // A barra aparece durante o play e some sozinha apos alguns segundos sem
+  // interacao; a cada troca de playback ela reaparece no estado visivel.
+  video.addEventListener('play', () => mostrarControles(true));
+  video.addEventListener('playing', () => mostrarControles(true));
+  video.addEventListener('pause', () => mostrarControles(false));
+  video.addEventListener('ended', () => mostrarControles(false));
+  video.addEventListener('seeked', () => mostrarControles(true));
+  mostrarControles(true);
+  if (!aoVivo) {
+    // O icone central e a barra acompanham play/pausa, tempo e carregamento.
+    const eventos = ['play', 'playing', 'pause', 'ended', 'canplay', 'loadeddata',
+      'loadedmetadata', 'durationchange', 'timeupdate', 'seeked', 'emptied', 'error'];
+    for (const evento of eventos) video.addEventListener(evento, atualizarControlesVod);
+    // Sem os controles nativos, clicar no video alterna play/pausa.
+    video.addEventListener('click', () => {
+      if (playerAoVivo) return;
+      if (video.paused || video.ended) video.play().catch(() => {});
+      else video.pause();
+    });
+    atualizarControlesVod();
+    return;
+  }
+  atualizarIconePausa();
 }
 
 const player = new StreamPlayer(els.video, {
   onStatus: (message) => {
-    statusPlayer(message);
+    statusPlayerCarregando(message);
   },
   onError: (message) => {
-    statusPlayer(message, true);
+    playerComErro = true;
+    statusPlayer(message);
     toast(message, 'error');
   },
   onVolume: (volume, muted) => {
@@ -1275,18 +1498,102 @@ const player = new StreamPlayer(els.video, {
   onVideoSwap: (video) => {
     // O player troca o <video> a cada playback (estado limpo).
     els.video = video;
+    const canal = pendingPlayback;
+    playerComErro = false;
     // "Continue Assistindo": o elemento novo e quem passa a reportar a
     // posicao do VOD (o canal que entra ja foi deixado pelo playChannel).
-    bindProgressEvents(video, pendingPlayback);
+    bindProgressEvents(video, canal);
+    aplicarControlesDoPlayback(video, canal);
     pendingPlayback = null;
-    // Tela cheia do navegador: so o playback (o <video>) ocupa a tela — o
-    // site continua como esta. O pedido sai aqui, no mesmo gesto do clique
-    // (o elemento trocado e o novo — o antigo saiu da tela).
+    // Tela cheia do navegador: o wrapper inteiro ocupa a tela para a barra
+    // de controles e o icone central de pausa continuarem visiveis. O pedido
+    // sai aqui, no mesmo gesto do clique (o elemento trocado e o novo — o
+    // antigo saiu da tela).
     if (pendingFullscreen) {
       pendingFullscreen = false;
-      video.requestFullscreen?.().catch(() => {});
+      const alvo = els.videoWrap || video;
+      alvo.requestFullscreen?.().catch(() => {});
     }
   },
+});
+
+// Controles proprios do player (canais e VOD): som, volume e tela cheia.
+els.ctlMute?.addEventListener('click', () => {
+  const video = els.video;
+  if (!video) return;
+  if (video.muted || video.volume === 0) {
+    video.muted = false;
+    if (video.volume === 0) video.volume = 1;
+  } else {
+    video.muted = true;
+  }
+  atualizarIconeSom();
+  // O clique no botao tira o foco do slider: garante a barra refletindo o
+  // estado (0 quando mudo, o volume guardado quando o som volta).
+  if (els.ctlVolume) {
+    els.ctlVolume.value = String(video.muted || video.volume === 0 ? 0 : video.volume);
+    pintarRange(els.ctlVolume);
+  }
+});
+els.ctlVolume?.addEventListener('input', () => {
+  const video = els.video;
+  if (!video) return;
+  const valor = Number(els.ctlVolume.value);
+  if (!Number.isFinite(valor)) return;
+  const volume = Math.max(0, Math.min(1, valor));
+  video.volume = volume;
+  video.muted = volume === 0;
+  pintarRange(els.ctlVolume);
+});
+els.ctlFullscreen?.addEventListener('click', () => alternarTelaCheiaPlayer());
+// Controles exclusivos do VOD: play/pausa e barra de progresso.
+els.ctlPlay?.addEventListener('click', () => {
+  const video = els.video;
+  if (!video || playerAoVivo) return;
+  if (video.paused || video.ended) video.play().catch(() => {});
+  else video.pause();
+});
+// Clique no icone central: retoma o VOD pausado.
+els.pausePlay?.addEventListener('click', () => {
+  const video = els.video;
+  if (!video || playerAoVivo) return;
+  video.play().catch(() => { /* autoplay bloqueado */ });
+});
+els.ctlSeek?.addEventListener('input', () => {
+  const video = els.video;
+  if (!video || playerAoVivo) return;
+  arrastandoSeek = true;
+  const duracao = Number.isFinite(video.duration) ? video.duration : 0;
+  if (!(duracao > 0)) return;
+  const valor = Math.max(0, Math.min(1000, Number(els.ctlSeek.value) || 0));
+  video.currentTime = (valor / 1000) * duracao;
+  pintarRange(els.ctlSeek);
+  pintarTempoVod(video);
+});
+const soltarSeek = () => {
+  if (!arrastandoSeek) return;
+  arrastandoSeek = false;
+  atualizarControlesVod();
+};
+els.ctlSeek?.addEventListener('change', soltarSeek);
+els.ctlSeek?.addEventListener('pointerup', soltarSeek);
+els.ctlSeek?.addEventListener('keyup', soltarSeek);
+els.ctlSeek?.addEventListener('blur', soltarSeek);
+
+// Foco por teclado dentro da barra tambem a revela (o clique do mouse nao
+// precisa: ele ja dispara o pointerdown acima).
+els.playerControls?.addEventListener('focusin', () => mostrarControles(true));
+
+// Qualquer movimento/clique no player reaparece a barra de controles; sair do
+// wrapper esconde quase na hora (so fica visivel enquanto tocando).
+els.videoWrap?.addEventListener('pointermove', () => mostrarControles(true));
+els.videoWrap?.addEventListener('pointerdown', () => mostrarControles(true));
+els.videoWrap?.addEventListener('pointerleave', () => {
+  window.clearTimeout(controlesOcultosTimer);
+  const video = els.video;
+  if (video && !video.paused && !video.ended) {
+    controlesOcultosTimer = window.setTimeout(ocultarControles, 700);
+  }
 });
 
 /* ------------------------------------------------------------------ */
@@ -1489,9 +1796,9 @@ async function loadPlaylist(url, refresh = false) {
     }
     playlistLoading = false;
     playlistErro = error.message;
-    // O erro aparece na propria tela de carregamento (os pontos param) e ela
-    // espera o usuario clicar em "Voltar" em vez de sumir sem aviso. Sem
-    // toast por cima: o aviso ja' esta na tela.
+    // O erro aparece na propria tela de carregamento (os pontos param) por
+    // alguns instantes e ela se fecha sozinha. Sem toast por cima: o aviso
+    // ja' esta na tela.
     els.liveStatus.textContent = error.message;
     mostrarErroSplash(error.message);
     // A URL nao e salva em caso de falha (so em caso de sucesso): a
@@ -1587,6 +1894,47 @@ function syncKindTabs() {
   moverPilulaNav();
 }
 
+// Alvo sob o cursor enquanto o ponteiro passeia pela barra (um item da
+// navegacao ou a lupa; null quando o cursor esta fora). A pilula desliza ate
+// ele e volta ao ativo ao sair.
+let pilulaNoHover = null;
+// A pilula esta com o alvo atual (item da navegacao ou a lupa/seta): troca a
+// classe `pilula-hover` sem piscar entre um alvo e outro.
+let pilulaAlvoAtual = null;
+
+/** Marca qual alvo esta com a pilula e ajusta o destaque do item ativo. */
+function marcarAlvoPilula(alvo) {
+  const nav = els.topbarNav;
+  if (pilulaAlvoAtual !== alvo) {
+    if (pilulaAlvoAtual) pilulaAlvoAtual.classList.remove('pilula-hover');
+    pilulaAlvoAtual = alvo || null;
+    if (pilulaAlvoAtual) pilulaAlvoAtual.classList.add('pilula-hover');
+  }
+  if (!nav) return;
+  const ativo = nav.querySelector('.nav-item.active');
+  // `em-hover` clareia o texto do ativo (e deixa a pilula mais responsiva)
+  // enquanto ela esta em outro alvo: hover, lupa ou seta da busca.
+  nav.classList.toggle('em-hover', Boolean(pilulaAlvoAtual && pilulaAlvoAtual !== ativo));
+}
+
+/**
+ * Leva a pilula ate o alvo sob o cursor (ou de volta ao ativo, com null).
+ *
+ * O alvo apontado recebe `pilula-hover` (texto escuro, como o ativo) e o nav
+ * recebe `em-hover`; o CSS clareia o texto do ativo enquanto o cursor esta em
+ * outro alvo. Na lupa a pilula vira um circulo do tamanho dela. O movimento em
+ * si e' o mesmo de moverPilulaNav.
+ */
+function seguirPilulaNoHover(alvo) {
+  const nav = els.topbarNav;
+  if (!nav) return;
+  const valido = alvo && (alvo === els.topbarLupa || nav.contains(alvo));
+  const novo = valido ? alvo : null;
+  if (novo === pilulaNoHover) return;
+  pilulaNoHover = novo;
+  moverPilulaNav();
+}
+
 /**
  * A pilula do item ativo "rola" de um item para o outro.
  *
@@ -1594,26 +1942,53 @@ function syncKindTabs() {
  * item ativo e desloca a pilula ate la (`transform` + `width`, com
  * transicao). Como a transicao e' do `transform`, o movimento e' continuo —
  * a pilula nao salta de um item para o outro.
+ *
+ * Alvos, em ordem: durante a busca a pilula fica com a lupa/seta, como uma aba
+ * selecionada; ao fechar a busca ela vai direto para o item ativo. Sem busca
+ * aberta, segue o item sob o cursor (`pilulaNoHover`) ou o item ativo.
  */
 function moverPilulaNav() {
   const pilula = els.navPilula;
   const nav = els.topbarNav;
   if (!pilula || !nav) return;
-  const ativo = nav.querySelector('.nav-item.active');
-  if (!ativo) {
+  const buscando = els.topbar.classList.contains('buscando');
+  const alvo = buscando
+    ? els.topbarLupa
+    : (pilulaNoHover || nav.querySelector('.nav-item.active'));
+  if (!alvo) {
+    marcarAlvoPilula(null);
     pilula.classList.remove('visivel');
     return;
   }
   const navRect = nav.getBoundingClientRect();
-  const itemRect = ativo.getBoundingClientRect();
-  const x = itemRect.left - navRect.left;
-  const largura = itemRect.width;
+  let left;
+  let top;
+  let largura;
+  if (alvo === els.topbarLupa) {
+    // A lupa fica fora do nav (a esquerda) e nao se move quando a busca
+    // abre: a pilula simplesmente vai ate ela.
+    const lupaRect = els.topbarLupa.getBoundingClientRect();
+    left = lupaRect.left;
+    top = lupaRect.top;
+    largura = lupaRect.width;
+    marcarAlvoPilula(els.topbarLupa);
+  } else {
+    const itemRect = alvo.getBoundingClientRect();
+    left = itemRect.left;
+    top = itemRect.top;
+    largura = itemRect.width;
+    marcarAlvoPilula(alvo);
+  }
+  // A lupa fica fora do nav (a esquerda): o x fica negativo e o y compensa
+  // qualquer diferenca vertical entre os dois grupos.
+  const x = left - navRect.left;
+  const y = top - navRect.top;
   if (!largura) return;
   // A primeira vez a pilula nasce no lugar (sem deslizar a partir do nada).
   if (!pilula.classList.contains('visivel')) {
     pilula.style.transition = 'none';
     pilula.style.width = `${largura}px`;
-    pilula.style.transform = `translateX(${x}px)`;
+    pilula.style.transform = `translate(${x}px, ${y}px)`;
     pilula.classList.add('visivel');
     // Libera a transicao para os proximos movimentos (no proximo quadro a
     // pilula ja esta no lugar, entao o movimento seguinte desliza).
@@ -1621,7 +1996,7 @@ function moverPilulaNav() {
     return;
   }
   pilula.style.width = `${largura}px`;
-  pilula.style.transform = `translateX(${x}px)`;
+  pilula.style.transform = `translate(${x}px, ${y}px)`;
 }
 
 /* ------------------------------------------------------------------ */
@@ -1665,10 +2040,10 @@ window.addEventListener('resize', agendarResize);
 
 // A pilula acompanha a largura da janela (a posicao dos itens muda).
 aoRedimensionar(() => {
-  moverPilulaNav();
   // A barra de busca tambem e' medida em pixels: ela precisa se reajustar
-  // quando a janela muda de tamanho.
+  // quando a janela muda de tamanho (e a pilula acompanha a lupa que recua).
   if (els.topbar.classList.contains('buscando')) medirBarraBusca();
+  moverPilulaNav();
   // Os cartoes das faixas da tela inicial encolhem com a altura da janela
   // (para as faixas caberem sem rolagem).
   ajustarTamanhoFaixasHome();
@@ -1874,7 +2249,8 @@ function applyKindLayout() {
   closeVodDetail();
   const vod = isVodKind();
   els.mainLayout.classList.toggle('vod', vod);
-  // O icone do vazio muda conforme a aba: claquete em Filmes, TV em Series.
+  // O icone do vazio muda conforme a aba: claquete em Filmes, pilha de
+  // episodios com play em Series.
   if (els.empty) els.empty.dataset.kind = state.kind;
   // Saindo do player em tela cheia: encerra o stream. Sem isso o video
   // continuaria consumindo a conexao do provedor com a tela trocada.
@@ -2026,7 +2402,20 @@ function startVodColumnWatcher() {
 
   let desconectarObserver = () => {};
   if (typeof ResizeObserver !== 'undefined') {
-    vodColumnObserver = new ResizeObserver(watchVodColumns);
+    // O callback so' agenda para o proximo quadro: alterar layout dentro do
+    // proprio callback faz o navegador disparar "ResizeObserver loop".
+    let observerNoQuadro = false;
+    const agendarWatch = () => {
+      if (observerNoQuadro) return;
+      observerNoQuadro = true;
+      const rodar = () => {
+        observerNoQuadro = false;
+        watchVodColumns();
+      };
+      if (typeof requestAnimationFrame === 'function') requestAnimationFrame(rodar);
+      else setTimeout(rodar, 16);
+    };
+    vodColumnObserver = new ResizeObserver(agendarWatch);
     vodColumnObserver.observe(els.catalog);
     vodColumnObserver.observe(els.vodMovies);
     vodColumnObserver.observe(els.vodSeries);
@@ -2052,6 +2441,10 @@ function startVodColumnWatcher() {
 /* ------------------------------------------------------------------ */
 
 let previousView = 'main';
+// Canal que estava em cena quando a busca abriu: voltar para a biblioteca
+// retoma a reproducao de onde parou (a busca para o stream para liberar a
+// conexao do provedor).
+let retomarAoVoltar = null;
 
 /**
  * Encerra o playback e libera a conexao com o provedor.
@@ -2130,6 +2523,9 @@ function showView(view) {
   // A tela inicial, a de Configuracoes e a de busca escondem o player: o
   // stream ficaria rodando em segundo plano, gastando a conexao do provedor.
   if (atHome || atSettings || atSearch) {
+    // Lembra o que estava no ar so quando a causa for a busca (pedido do
+    // usuario: voltar deve retomar). Home/configuracoes param mesmo.
+    retomarAoVoltar = atSearch && player.currentChannel ? player.currentChannel : null;
     stopPlayback();
     // A grade/catalogo saiu de cena: capas agendadas ou em retentativa nao
     // precisam continuar consumindo conexoes do provedor.
@@ -2141,6 +2537,17 @@ function showView(view) {
     els.mainLayout.classList.remove('playing');
     els.stageBar.hidden = true;
     applyKindLayout();
+    // Voltando da busca para a biblioteca: retoma o que estava tocando.
+    if (viewAnterior === 'search' && retomarAoVoltar) {
+      const alvo = retomarAoVoltar;
+      retomarAoVoltar = null;
+      statusPlayer('');
+      playChannel(alvo);
+    } else if (!player.currentChannel && els.overlayText.textContent === 'Playback parado.') {
+      // Nao ha o que retomar: sai o aviso de que o playback parou, para o
+      // player nao parecer quebrado.
+      statusPlayer('');
+    }
   }
   // A tela inicial e um catalogo: montar as secoes sempre que ela entra em
   // cena (o progresso e os favoritos podem ter mudado).
@@ -2715,7 +3122,7 @@ function textoValidadeConta(estado) {
   if (!estado.ok) return '';
   const expira = estado.expiresAt ? new Date(estado.expiresAt) : null;
   if (expira && !Number.isNaN(expira.getTime())) {
-    return `Expira em ${expira.toLocaleDateString('pt-BR')}`;
+    return expira.toLocaleDateString('pt-BR');
   }
   return 'Ilimitado';
 }
@@ -2935,6 +3342,20 @@ els.backHome.addEventListener('click', () => {
   showView('home');
 });
 
+// A pilula acompanha o cursor: passar sobre um item da navegacao (ou sobre a
+// lupa, onde ela vira um circulo) leva a pilula branca ate ele; sair da barra
+// devolve para o item ativo.
+if (els.topbarCenter) {
+  els.topbarCenter.addEventListener('pointerover', (event) => {
+    if (event.pointerType === 'touch') return;
+    const alvo = event.target.closest ? event.target.closest('.nav-item, .topbar-lupa') : null;
+    if (alvo) seguirPilulaNoHover(alvo);
+  });
+  els.topbarCenter.addEventListener('pointerleave', () => {
+    seguirPilulaNoHover(null);
+  });
+}
+
 els.topbarLupa.addEventListener('click', () => {
   // Com o campo aberto o botao virou a seta de "voltar": na pagina de busca
   // ela volta para a tela anterior; na biblioteca, ela recolhe o campo.
@@ -2983,7 +3404,7 @@ const BUSCA_MIN = 2;
 /** Dica padrao do campo de busca (sem termo). */
 const BUSCA_DICA = 'Digite o nome de um canal, filme ou série para buscar na playlist.';
 /** Dica quando o termo ainda e' curto demais para buscar. */
-const BUSCA_DICA_CURTA = 'Digite pelo menos 2 letras para buscar na playlist.';
+const BUSCA_DICA_CURTA = 'Digite pelo menos 2 caracteres para buscar na playlist.';
 /**
  * Quantos itens cada tipo mostra quando o campo de busca esta vazio.
  *
@@ -3072,25 +3493,56 @@ function criarCartaoBusca(item, semLogo, placeholder) {
   card.dataset.id = item.id;
   card.dataset.type = item.type || 'movie';
   card.title = tituloExibido(item.name);
+  if (state.favorites.has(item.id)) card.classList.add('is-fav');
 
   const poster = document.createElement('span');
   poster.className = 'vod-poster';
   poster.appendChild(criarPontosCarregando());
-  // Sem iniciais: enquanto a capa nao chega, o CSS mostra os tres pontos de
-  // carregamento no lugar do poster.
-  marcarCapaCarregando(poster);
+  // Sem capa: enquanto ela nao chega, o CSS mostra os tres pontos de
+  // carregamento no lugar do poster. A imagem direta da M3U e' a reserva:
+  // so' e' pedida depois que o cartao entra na tela (ver
+  // `ajustarCapaDoCartaoBusca`).
   const logo = semLogo ? '' : item.logo;
   if (logo && !placeholder) {
     const img = document.createElement('img');
     img.alt = '';
-    img.loading = 'lazy';
     img.decoding = 'async';
     // Sem o Referer: alguns hosts de imagem recusam o hotlink.
     img.referrerPolicy = 'no-referrer';
-    img.src = thumbImage(logo);
     observarCapaVod(img, poster);
     poster.appendChild(img);
+  } else {
+    // Series e capas repetidas esperam a capa do provedor: o cartao fica
+    // ocioso (sem pontos animados) ate' a imagem ser pedida de verdade.
+    marcarCapaOciosa(poster);
   }
+
+  // Favorito: a estrela no canto da capa, igual ao catalogo e as faixas da
+  // tela inicial. O cartao e um <button>; a estrela e' um <span> clicavel
+  // para nao aninhar botoes.
+  const favorita = state.favorites.has(item.id);
+  const estrela = document.createElement('span');
+  estrela.className = favorita ? 'vod-fav on' : 'vod-fav';
+  estrela.dataset.id = item.id;
+  estrela.appendChild(starIcon());
+  estrela.title = favorita ? 'Remover dos favoritos' : 'Adicionar aos favoritos';
+  estrela.setAttribute('role', 'button');
+  estrela.tabIndex = 0;
+  estrela.setAttribute('aria-pressed', String(favorita));
+  estrela.setAttribute('aria-label', `${favorita ? 'Remover' : 'Adicionar'} ${card.title} ${favorita ? 'dos' : 'aos'} favoritos`);
+  const favoritar = (event) => {
+    // A estrela nao abre os detalhes: o clique e' dela.
+    event.stopPropagation();
+    event.preventDefault();
+    toggleFavorite(item.id, card.dataset.type);
+    if (event.detail > 0) estrela.blur();
+  };
+  estrela.addEventListener('click', favoritar);
+  estrela.addEventListener('keydown', (event) => {
+    if (event.key !== 'Enter' && event.key !== ' ') return;
+    favoritar(event);
+  });
+  poster.appendChild(estrela);
 
   const label = document.createElement('span');
   label.className = 'vod-title';
@@ -3103,6 +3555,32 @@ function criarCartaoBusca(item, semLogo, placeholder) {
     abrirDetalheDaBusca(item);
   });
   return card;
+}
+
+/**
+ * Ajusta o estado inicial da capa de um cartao da busca depois que ele entra
+ * na tela.
+ *
+ * O cartao so' mostra os pontos de carregamento quando a imagem e' pedida de
+ * verdade (cartao visivel). Fora da tela — inclusive fora do recorte da faixa
+ * horizontal — ele fica ocioso, como no catalogo e na tela inicial.
+ *
+ * @param {HTMLElement} card cartao ja' inserido no DOM
+ * @param {string} fonte URL da capa direta (vazia quando so' a API resolve)
+ */
+function ajustarCapaDoCartaoBusca(card, fonte) {
+  const poster = card.querySelector('.vod-poster');
+  if (!poster) return;
+  const img = poster.querySelector('img');
+  if (!img || !fonte) {
+    marcarCapaOciosa(poster);
+    return;
+  }
+  const visivel = capaEstaVisivel(card);
+  img.loading = visivel ? 'eager' : 'lazy';
+  if (visivel) marcarCapaCarregando(poster);
+  else marcarCapaOciosa(poster);
+  if (img.getAttribute('src') !== fonte) img.src = fonte;
 }
 
 /**
@@ -3147,7 +3625,9 @@ function renderVodCards(container, items, semLogo = false, vistos = null, acresc
     const logo = semLogo ? '' : item.logo;
     const placeholder = logo && logoCount.get(logo) >= 3;
     const card = criarCartaoBusca(item, semLogo, placeholder);
+    card.style.setProperty('--busca-i', String(Math.min(novos.length, 10)));
     container.appendChild(card);
+    ajustarCapaDoCartaoBusca(card, logo && !placeholder ? thumbImage(logo) : '');
     // Obras homonimas de anos diferentes: o ano volta no titulo.
     const nome = cleanVodTitle(item.name) || item.name;
     seen.marca(chaveBaseTitulo(nome), anoDoTitulo(nome), nome, card.querySelector('.vod-title'));
@@ -3172,9 +3652,9 @@ let buscaVodTerm = '';
  * servidor diz existir.
  */
 const buscaEstado = {
-  channels: { offset: 0, total: 0, done: false, loading: false, previa: false, alvo: 0, mostrados: 0, expandido: false, itens: null, exibir: 0, erro: null, vistos: criarRegistroTitulos() },
-  movies: { offset: 0, total: 0, done: false, loading: false, previa: false, alvo: 0, mostrados: 0, expandido: false, itens: null, exibir: 0, erro: null, vistos: criarRegistroTitulos() },
-  series: { offset: 0, total: 0, done: false, loading: false, previa: false, alvo: 0, mostrados: 0, expandido: false, itens: null, exibir: 0, erro: null, vistos: criarRegistroTitulos() },
+  channels: { offset: 0, total: 0, done: false, loading: false, previa: false, alvo: 0, mostrados: 0, expandido: false, itens: null, exibir: 0, erro: null, precisaLimpar: false, vistos: criarRegistroTitulos() },
+  movies: { offset: 0, total: 0, done: false, loading: false, previa: false, alvo: 0, mostrados: 0, expandido: false, itens: null, exibir: 0, erro: null, precisaLimpar: false, vistos: criarRegistroTitulos() },
+  series: { offset: 0, total: 0, done: false, loading: false, previa: false, alvo: 0, mostrados: 0, expandido: false, itens: null, exibir: 0, erro: null, precisaLimpar: false, vistos: criarRegistroTitulos() },
 };
 
 /** Os tipos da busca: a chave do estado e o tipo que a API espera. */
@@ -3204,7 +3684,13 @@ const CONTAGEM_BUSCA = {
 function renderSearchChannels(items, acrescentar = false) {
   if (!acrescentar) els.vodChannels.innerHTML = '';
   const fragment = document.createDocumentFragment();
-  for (const channel of items) fragment.appendChild(buildSearchChannelCard(channel));
+  let indice = 0;
+  for (const channel of items) {
+    const li = buildSearchChannelCard(channel);
+    li.style.setProperty('--busca-i', String(Math.min(indice, 10)));
+    fragment.appendChild(li);
+    indice += 1;
+  }
   els.vodChannels.appendChild(fragment);
   return items.length;
 }
@@ -3275,17 +3761,91 @@ function buildSearchChannelCard(channel) {
 }
 
 /**
+ * Categoria da lista onde um item da busca mora.
+ *
+ * Cada item traz o grupo da M3U (`group`), o rotulo do grupo (`groupLabel`)
+ * e o rotulo da categoria oficial (`categoryLabel`). As categorias do app
+ * usam chaves com prefixo do tipo ("live:12", "movie:m3u:Grupo"), entao a
+ * busca tenta primeiro o rotulo oficial (que e' exatamente o `label` da
+ * categoria) e depois a chave derivada do grupo.
+ *
+ * @param {string} kind 'live' | 'movie' | 'series'
+ * @param {object} item item vindo da busca
+ * @returns {object|null} a categoria correspondente
+ */
+function categoriaDoItem(kind, item) {
+  if (!item) return null;
+  const categorias = state.categories[kind] || [];
+  if (!categorias.length) return null;
+  const rotulo = String(item.categoryLabel || item.groupLabel || '').trim();
+  if (rotulo) {
+    const porRotulo = categorias.find((cat) => cat.label === rotulo);
+    if (porRotulo) return porRotulo;
+  }
+  const grupo = String(item.group || '').trim();
+  if (grupo) {
+    const porChave = categorias.find((cat) => cat.key === `${kind}:m3u:${grupo}`
+      || cat.key === grupo
+      || cat.key.endsWith(`:m3u:${grupo}`));
+    if (porChave) return porChave;
+  }
+  const rotuloGrupo = String(item.groupLabel || '').trim();
+  if (rotuloGrupo) {
+    const porGrupo = categorias.find((cat) => cat.label === rotuloGrupo);
+    if (porGrupo) return porGrupo;
+  }
+  return null;
+}
+
+/**
+ * Seleciona a categoria do item escolhido na busca.
+ *
+ * @param {string} kind 'live' | 'movie' | 'series'
+ * @param {object} item item vindo da busca
+ * @returns {boolean} true quando a categoria foi encontrada e selecionada
+ */
+function selecionarCategoriaDoItem(kind, item) {
+  const categoria = categoriaDoItem(kind, item);
+  if (!categoria) return false;
+  state.group = categoria.key;
+  state.favoritesOnly = false;
+  state.continueOnly = false;
+  state.recentOnly = false;
+  return true;
+}
+
+/**
+ * Deixa a categoria selecionada visivel na lista lateral (rolando o painel
+ * ate' ela, se estiver fora da area visivel).
+ */
+function revelarCategoriaSelecionada() {
+  const lista = els.groups;
+  if (!lista) return;
+  const selecionada = lista.querySelector('button[aria-selected="true"]');
+  if (!selecionada) return;
+  const item = selecionada.getBoundingClientRect();
+  const caixa = lista.getBoundingClientRect();
+  if (!item.height || !caixa.height) return;
+  const margem = 6;
+  if (item.top < caixa.top + margem) {
+    lista.scrollTop -= (caixa.top + margem) - item.top;
+  } else if (item.bottom > caixa.bottom - margem) {
+    lista.scrollTop += item.bottom - (caixa.bottom - margem);
+  }
+}
+
+/**
  * Toca um canal encontrado na pagina de busca.
  *
  * A busca e' global (o mesmo campo em qualquer aba): o canal escolhido leva
- * de volta para a biblioteca, na aba "Canais", e comeca a tocar. O autoplay
- * da aba fica desligado: quem escolheu o canal foi o usuario.
+ * de volta para a biblioteca, na aba "Canais", abrindo na categoria dele, e
+ * comeca a tocar. O autoplay da aba fica desligado: quem escolheu o canal
+ * foi o usuario.
  *
  * @param {object} channel canal escolhido na pagina de busca
  */
 function abrirCanalDaBusca(channel) {
   if (!channel) return;
-  const mudouDeAba = state.kind !== 'live';
   // O canal e' ao vivo: a aba "Canais" e' a casa dele (a pagina de detalhes
   // e' de VOD).
   state.kind = 'live';
@@ -3294,16 +3854,10 @@ function abrirCanalDaBusca(channel) {
   state.favoritesOnly = false;
   state.continueOnly = false;
   state.recentOnly = false;
-  // A lista da aba abre na categoria do canal escolhido (o rotulo da
-  // categoria oficial). Sem categoria correspondente, a aba abre no seu
-  // ponto de partida (o historico ou a primeira categoria).
-  const categorias = state.categories.live || [];
-  const rotulo = channel.categoryLabel || channel.groupLabel || '';
-  const categoria = categorias.find((cat) => cat.label === rotulo)
-    || categorias.find((cat) => cat.key === channel.group);
-  if (categoria) {
-    state.group = categoria.key;
-  } else if (mudouDeAba) {
+  // A lista da aba abre na categoria do canal escolhido. Sem categoria
+  // correspondente, a aba abre no seu ponto de partida (o historico ou a
+  // primeira categoria).
+  if (!selecionarCategoriaDoItem('live', channel)) {
     const abertura = estadoInicialDaAba('live');
     state.group = abertura.group;
     state.recentOnly = abertura.recentOnly;
@@ -3311,6 +3865,7 @@ function abrirCanalDaBusca(channel) {
   // A biblioteca em cena: a barra recolhe (e apaga o que foi digitado).
   showView('main');
   renderGroups();
+  revelarCategoriaSelecionada();
   // O autoplay da aba nao troca o canal escolhido pelo usuario.
   autoplayBloqueado = true;
   loadChannels({ reset: true });
@@ -3346,6 +3901,13 @@ function chavesExcluidasBusca(tipo) {
  * @param {string} tipo o tipo que a API espera ('live' | 'movie' | 'series')
  * @param {number} generation a geracao da busca (uma resposta velha nao pinta)
  */
+/** Esvazia o container de um tipo da busca (canais, filmes ou series). */
+function limparContainerDaBusca(chave) {
+  if (chave === 'channels') els.vodChannels.innerHTML = '';
+  else if (chave === 'movies') els.vodMovies.innerHTML = '';
+  else els.vodSeries.innerHTML = '';
+}
+
 async function carregarBusca(chave, tipo, generation) {
   const st = buscaEstado[chave];
   if (st.loading || st.done) return;
@@ -3373,6 +3935,12 @@ async function carregarBusca(chave, tipo, generation) {
       const recebidos = data.items || [];
       st.total = Number(data.total) || 0;
       st.offset += recebidos.length;
+      // Resultado antigo fica na tela durante a espera (sem piscar); so' e'
+      // substituido agora, quando a resposta nova chegou.
+      if (st.precisaLimpar) {
+        st.precisaLimpar = false;
+        limparContainerDaBusca(chave);
+      }
       // A previa guarda os canais recebidos: quando a janela muda de tamanho,
       // a faixa e' redesenhada com a quantidade que cabe (sem pedir de novo).
       if (st.previa && chave === 'channels') {
@@ -3430,6 +3998,12 @@ async function carregarBusca(chave, tipo, generation) {
     // esconderia as tres secoes). O erro fica guardado no tipo e o resumo
     // da busca decide o que mostrar.
     if (generation === vodSearchGeneration) {
+      // Se este tipo falhou antes de substituir o resultado antigo, o antigo
+      // nao pode ficar na tela como se fosse a resposta da busca nova.
+      if (st.precisaLimpar) {
+        st.precisaLimpar = false;
+        limparContainerDaBusca(chave);
+      }
       st.erro = error || new Error('Falha ao buscar.');
       st.done = true;
     }
@@ -3462,6 +4036,9 @@ function atualizarContagensBusca(chave) {
 
 /** Esvazia os resultados da busca (os tres tipos) e esconde as secoes. */
 function limparResultadosDaBusca() {
+  // Capas agendadas ou em retentativa da busca anterior nao podem consumir
+  // a fila da busca nova nem aplicar em cartoes que sairam da tela.
+  cancelarCoversVod();
   els.vodChannels.innerHTML = '';
   els.vodMovies.innerHTML = '';
   els.vodSeries.innerHTML = '';
@@ -3528,13 +4105,20 @@ async function runVodSearch(query) {
   // Uma letra so casa com meio catalogo (milhares de resultados) e nao ajuda
   // a escolher nada: a busca comeca com duas letras.
   if (term && term.length < BUSCA_MIN) {
-    limparResultadosDaBusca();
-    for (const [chave] of TIPOS_BUSCA) {
-      buscaEstado[chave].total = 0;
-      atualizarContagensBusca(chave);
-    }
+    // O aviso aparece sempre; se ja' houver resultados na tela, eles ficam
+    // ate' o termo valido chegar (sem limpar de novo nem reabrir esqueletos).
     els.vodHint.textContent = BUSCA_DICA_CURTA;
     els.vodHint.hidden = false;
+    const temResultados = els.vodChannels.children.length
+      || els.vodMovies.children.length
+      || els.vodSeries.children.length;
+    if (!temResultados) {
+      limparResultadosDaBusca();
+      for (const [chave] of TIPOS_BUSCA) {
+        buscaEstado[chave].total = 0;
+        atualizarContagensBusca(chave);
+      }
+    }
     return;
   }
 
@@ -3561,10 +4145,21 @@ async function runVodSearch(query) {
     st.erro = null;
     st.vistos.limpa();
   }
-  limparResultadosDaBusca();
-  // Placeholders imediatos: as secoes ficam visiveis com os esqueletos
-  // enquanto o servidor responde (somem quando os resultados chegam).
-  mostrarSkeletonsBusca();
+  // Ja tem resultados na tela? Entao eles ficam no lugar e so trocam quando
+  // a resposta nova chegar (sem limpar a tela nem piscar a cada tecla). Se
+  // nao ha nada para mostrar, entram os esqueletos.
+  const jaTemResultados = els.vodChannels.children.length
+    || els.vodMovies.children.length
+    || els.vodSeries.children.length;
+  if (jaTemResultados) {
+    for (const [chave] of TIPOS_BUSCA) buscaEstado[chave].precisaLimpar = true;
+    cancelarCoversVod();
+  } else {
+    limparResultadosDaBusca();
+    // Placeholders imediatos: as secoes ficam visiveis com os esqueletos
+    // enquanto o servidor responde (somem quando os resultados chegam).
+    mostrarSkeletonsBusca();
+  }
   for (const [chave] of TIPOS_BUSCA) atualizarContagensBusca(chave);
   // Sem termo a pagina mostra a previa: as faixas dividem a largura da linha
   // e NAO tem barra de deslizamento. Com termo, os cartoes tem largura fixa
@@ -3635,41 +4230,24 @@ function sincronizarBotaoBusca(aberto) {
 }
 
 /**
- * Mede a largura da barra de busca centralizada e o recuo da lupa.
+ * Mede a posicao e a largura da barra de busca.
  *
- * A largura e' calculada em pixels para a transicao animar de verdade. A barra
- * abre do centro para os dois lados ate a largura calculada. O `--busca-recuo`
- * e' quanto a lupa (que vira a seta de "voltar") desliza para a esquerda para
- * ficar logo a esquerda da barra, com um espaco — via `transform`, entao o
- * movimento anima suave sem pular o fluxo.
+ * A barra cobre exatamente a area da navegacao (`.topbar-nav`): mesma largura
+ * e mesma borda esquerda. A seta de "voltar" (a lupa) nao se mexe — ela fica
+ * exatamente onde a lupa estava, colada na borda esquerda da barra.
+ * A largura/posicao sao calculadas em pixels para a transicao animar de
+ * verdade.
  */
 function medirBarraBusca() {
   const centro = els.topbarCenter;
   if (!centro || !els.topbarLupa) return;
   const centroBox = centro.getBoundingClientRect();
-  // A barra fica do tamanho do grupo central (topbar-center) mais 15px de cada
-  // lado (+30px no total), centralizada no mesmo ponto.
-  const largura = Math.round(centroBox.width) + 30;
-
-  // Recuo da lupa: ela desliza para a esquerda ate parar logo a esquerda da
-  // barra (com 8px de espaco). Calculado pela geometria do grupo central, sem
-  // depender da posicao atual da lupa (que pode ja' estar transformada quando a
-  // busca esta aberta): a posicao natural dela e' a borda esquerda do grupo
-  // central, e o recuo atual e' somado de volta quando a busca ja' esta aberta.
-  const buscando = els.topbar.classList.contains('buscando');
-  const recuoAtual = buscando
-    ? (parseFloat(getComputedStyle(centro).getPropertyValue('--busca-recuo')) || 0)
-    : 0;
-  const lupaBox = els.topbarLupa.getBoundingClientRect();
-  const lupaNaturalEsq = lupaBox.left + recuoAtual;
-  const lupaLateral = lupaBox.width || 38;
-  // A barra e' centralizada no grupo: borda esquerda = meio do grupo - largura/2.
-  const centroMeio = centroBox.left + centroBox.width / 2;
-  const barraEsq = centroMeio - largura / 2;
-  // A lupa para com a borda direita 8px a esquerda da borda esquerda da barra.
-  const recuo = Math.max(0, Math.round(lupaNaturalEsq - (barraEsq - lupaLateral - 8)));
-
-  centro.style.setProperty('--busca-recuo', `${recuo}px`);
+  const nav = els.topbarNav;
+  const navBox = nav ? nav.getBoundingClientRect() : centroBox;
+  // A barra cobre exatamente a area da navegacao.
+  const largura = Math.max(1, Math.round(navBox.width));
+  const esquerda = Math.round(navBox.left - centroBox.left);
+  centro.style.setProperty('--busca-esquerda', `${esquerda}px`);
   centro.style.setProperty('--busca-largura', `${largura}px`);
 }
 
@@ -3685,9 +4263,13 @@ function expandirBusca(focar = false) {
   // lupa (que recua para a esquerda).
   medirBarraBusca();
   els.searchField.inert = false;
+  // A lupa vira a seta selecionada: a pilula vai com ela (circulo), com a
+  // mesma duracao/curva do transform da lupa.
+  if (els.topbarNav) els.topbarNav.classList.add('seguindo-lupa');
   els.topbar.classList.add('buscando');
   els.topbarLupa.setAttribute('aria-expanded', 'true');
   sincronizarBotaoBusca(true);
+  moverPilulaNav();
   if (focar) {
     els.search.focus();
     els.search.select();
@@ -3707,6 +4289,12 @@ function recolherBusca() {
   els.searchField.inert = true;
   els.topbarLupa.setAttribute('aria-expanded', 'false');
   sincronizarBotaoBusca(false);
+  // Fechando a busca: a pilula deixa a seta e vai direto para o item ativo (ou
+  // para o hover atual, se houver). Limpa o hover antigo da lupa — o cursor
+  // pode ficar parado em cima dela depois que ela volta ao lugar.
+  pilulaNoHover = null;
+  if (els.topbarNav) els.topbarNav.classList.remove('seguindo-lupa');
+  moverPilulaNav();
   // Apaga o que foi digitado (e o filtro que ele produziu).
   els.search.value = '';
   // Uma busca pendente nao pode reaplicar o termo depois do fechamento.
@@ -3759,6 +4347,8 @@ async function openSearchPage({ focar = true, query = null } = {}) {
  * escreve no campo pesquisa no catalogo inteiro.
  */
 function abrirBuscaTopo() {
+  // Abrir pela lupa (ou pela tecla "/") nao e' digitacao: sem animacao.
+  els.searchPage.classList.remove('busca-digitada');
   openSearchPage({ focar: true });
 }
 
@@ -4663,18 +5253,6 @@ function renderPlaylists() {
       'M8 16H3v5',
     ));
     acoes.appendChild(recarregar);
-    // Editar: abre o formulario da linha (nome e URL).
-    const editar = document.createElement('button');
-    editar.type = 'button';
-    editar.className = 'ico-btn';
-    editar.title = 'Editar playlist';
-    editar.setAttribute('aria-label', `Editar ${playlistName(entrada)}`);
-    editar.dataset.action = 'edit';
-    editar.dataset.id = entrada.id;
-    editar.appendChild(icone(
-      'M21.17 6.81a1 1 0 0 0-3.98-3.98L3.84 16.17a2 2 0 0 0-.5.83l-1.32 4.35a.5.5 0 0 0 .62.62l4.35-1.32a2 2 0 0 0 .83-.5z',
-      'm15 5 4 4',
-    ));
     // Remover: apaga a entrada da lista do navegador.
     const remover = document.createElement('button');
     remover.type = 'button';
@@ -4684,7 +5262,7 @@ function renderPlaylists() {
     remover.dataset.action = 'remove';
     remover.dataset.id = entrada.id;
     remover.appendChild(icone('M4 7h16', 'M9 7V5h6v2', 'M6 7l1 12h10l1-12', 'M10 11v5', 'M14 11v5'));
-    acoes.append(editar, remover);
+    acoes.appendChild(remover);
 
     item.append(info, acoes);
     // O espaco vazio do cartao (entre o nome/URL e os botoes de acao) tambem
@@ -4702,7 +5280,7 @@ function renderPlaylists() {
   if (!lista.length) {
     const vazio = document.createElement('li');
     vazio.className = 'pl-empty';
-    vazio.textContent = 'Adicione uma playlist.';
+    vazio.textContent = 'Nenhuma playlist salva.';
     els.playlistsList.appendChild(vazio);
   }
   if (lista.length) agendarCargaValidadesPlaylists();
@@ -4879,8 +5457,8 @@ async function usarPlaylist(url) {
   // ate a carga (ou a leitura do cache de hoje) terminar.
   if (baixarEpg) state.epgLoaded = false;
   const ok = await splashAguardar(loadPlaylist(url));
-  // Em caso de erro a splash ja' esta mostrando o aviso e espera o "Voltar":
-  // esconderSplash nao fecha enquanto houver erro na tela.
+  // Em caso de erro a splash ja' esta mostrando o aviso e se fecha sozinha:
+  // esconderSplash nao fecha antes do timer do erro.
   esconderSplash();
   // O EPG desce DEPOIS da playlist (os dois juntos fazem o provedor devolver o
   // XMLTV vazio), em segundo plano — sem segurar a splash.
@@ -5426,10 +6004,10 @@ function renderGroups() {
       cadeado.setAttribute('stroke-linejoin', 'round');
       cadeado.setAttribute('aria-hidden', 'true');
       const corpo = document.createElementNS('http://www.w3.org/2000/svg', 'path');
-      corpo.setAttribute('d', 'M7 10V7a5 5 0 0 1 10 0v3');
+      corpo.setAttribute('d', 'M7 11V8a5 5 0 0 1 10 0v3');
       const arco = document.createElementNS('http://www.w3.org/2000/svg', 'rect');
       arco.setAttribute('x', '5');
-      arco.setAttribute('y', '10');
+      arco.setAttribute('y', '11');
       arco.setAttribute('width', '14');
       arco.setAttribute('height', '10');
       arco.setAttribute('rx', '2');
@@ -5643,19 +6221,21 @@ async function loadChannels({ reset = false } = {}) {
     // numero de cartoes desenhados, nao o de itens devolvidos.
     const desenhados = isVodKind() ? els.catalog.children.length : data.items.length;
     els.empty.hidden = data.items.length > 0 || desenhados > 0;
-    // Texto do vazio so aparece em Filmes/Series: em Canais o palco vazio ja
-    // tem o proprio icone de TV, sem texto.
+    // Texto do vazio aparece em Filmes/Series e nos filtros de Favoritos e
+    // Visto Recentemente (inclusive em Canais, onde a lista sem categoria nao
+    // mostra texto — o palco vazio ja' tem o proprio icone de TV).
     if (!els.empty.hidden) {
-      els.emptyText.hidden = !isVodKind();
+      const mostrarTexto = isVodKind() || state.favoritesOnly || state.recentOnly;
+      els.emptyText.hidden = !mostrarTexto;
       if (!els.emptyText.hidden) {
         if (state.continueOnly) {
-          els.emptyText.textContent = `Nada para continuar em ${KINDS[state.kind].label.toLowerCase()} ainda. Comece um item e ele aparece aqui.`;
+          els.emptyText.textContent = 'Nada para continuar ainda.';
         } else if (state.favoritesOnly) {
           els.emptyText.textContent = data.erroCarregar
-            ? 'Nao foi possivel carregar os favoritos. Verifique a conexao — tente de novo.'
-            : `Nenhum favorito em ${KINDS[state.kind].label.toLowerCase()}. Clique na estrela ao lado de um item.`;
+            ? 'Não foi possível carregar os favoritos. Verifique a conexão — tente de novo.'
+            : 'Nenhum favorito ainda.';
         } else if (state.recentOnly) {
-          els.emptyText.textContent = 'Nenhum canal visto ainda. Assiste a um canal e ele aparece aqui.';
+          els.emptyText.textContent = 'Nenhum canal visto recentemente.';
         } else {
           els.emptyText.textContent = 'Adicione uma playlist para começar a assistir.';
         }
@@ -5778,7 +6358,7 @@ function buildVodCard(channel, aoClicar = null) {
   const poster = document.createElement('span');
   poster.className = 'vod-poster';
   poster.appendChild(criarPontosCarregando());
-  // Sem iniciais no placeholder: enquanto a capa nao chega, o CSS mostra os
+  // Sem capa no placeholder: enquanto ela nao chega, o CSS mostra os
   // tres pontos de carregamento. Series SEMPRE esperam a capa da API (o logo da
   // playlist repete o mesmo poster em series diferentes); filmes usam a M3U
   // ate' a API responder.
@@ -5901,7 +6481,20 @@ function capaEstaVisivel(card) {
   const rect = card.getBoundingClientRect();
   const largura = window.innerWidth || document.documentElement.clientWidth;
   const altura = window.innerHeight || document.documentElement.clientHeight;
-  return rect.right > 0 && rect.bottom > 0 && rect.left < largura && rect.top < altura;
+  if (!(rect.right > 0 && rect.bottom > 0 && rect.left < largura && rect.top < altura)) {
+    return false;
+  }
+  // Faixa com rolagem horizontal (pagina de pesquisa): um cartao fora do
+  // recorte da faixa nao esta visivel, mesmo que a janela o cubra.
+  const faixa = card.closest('.vod-grid');
+  if (faixa) {
+    const caixa = faixa.getBoundingClientRect();
+    if (!(rect.right > caixa.left && rect.left < caixa.right
+      && rect.bottom > caixa.top && rect.top < caixa.bottom)) {
+      return false;
+    }
+  }
+  return true;
 }
 
 // Ao trocar varias categorias em sequencia, cada uma disparava 200 consultas
@@ -5956,7 +6549,7 @@ function cancelarCoversVod() {
  * provedor copia o poster por bloco), entao o catalogo aparece com capas
  * erradas. O servidor resolve a capa de cada show pela API do provedor
  * (`get_series`) e devolve em lote; enquanto a resposta nao vem, o cartao
- * mostra as iniciais do titulo.
+ * mostra o placeholder com a logo.
  *
  * @param {HTMLElement[]|HTMLElement} cartoes cartoes novos ou o container
  */
@@ -5988,7 +6581,7 @@ async function applySeriesCovers(carteoes, tentativa = 0) {
       if (!capa) {
         // Ja existe imagem (progresso, por exemplo): mantem.
         if (!poster.querySelector('img')) {
-          if (tentativa < 2) semCapa.push(card);
+          if (tentativa < 3) semCapa.push(card);
           // Sem capa depois de todas as tentativas: o cartao ganha o
           // placeholder de "capa ausente" — assim ele para de parecer
           // "carregando" (os pontos nunca resolveriam).
@@ -5998,8 +6591,8 @@ async function applySeriesCovers(carteoes, tentativa = 0) {
       }
       let img = poster.querySelector('img');
       if (!img) {
-        // O cartao estava com as iniciais (series): agora cabe a capa real,
-        // por cima delas.
+        // O cartao estava no placeholder (series): agora cabe a capa real,
+        // por cima dela.
         img = document.createElement('img');
         img.alt = '';
         const visivel = capaEstaVisivel(card);
@@ -6026,7 +6619,7 @@ async function applySeriesCovers(carteoes, tentativa = 0) {
     // Consulta cancelada por troca de categoria: nao marcar capa ausente.
     if (coversController && coversController.signal.aborted) return;
     const semImagem = cards.filter((c) => !c.querySelector('.vod-poster img'));
-    if (tentativa < 2 && semImagem.length) {
+    if (tentativa < 3 && semImagem.length) {
       coversRetryTimer = setTimeout(() => applySeriesCovers(semImagem, tentativa + 1), 1200 * (tentativa + 1));
       return;
     }
@@ -6178,6 +6771,22 @@ function toggleFavorite(id, type) {
       estrela.classList.toggle('on', isFav);
       estrela.title = isFav ? 'Remover dos favoritos' : 'Adicionar aos favoritos';
       estrela.setAttribute('aria-pressed', String(isFav));
+    }
+  }
+  // A pagina de pesquisa tem grades proprias de filmes e series: a estrela
+  // dos cartoes de VOD tambem acompanha o favorito.
+  for (const grade of [els.vodMovies, els.vodSeries]) {
+    if (!grade) continue;
+    for (const card of grade.querySelectorAll('.vod-card')) {
+      if (card.dataset.id !== id) continue;
+      const isFav = state.favorites.has(id);
+      card.classList.toggle('is-fav', isFav);
+      const estrela = card.querySelector('.vod-fav');
+      if (!estrela) continue;
+      estrela.classList.toggle('on', isFav);
+      estrela.title = isFav ? 'Remover dos favoritos' : 'Adicionar aos favoritos';
+      estrela.setAttribute('aria-pressed', String(isFav));
+      estrela.setAttribute('aria-label', `${isFav ? 'Remover' : 'Adicionar'} ${card.title} ${isFav ? 'dos' : 'aos'} favoritos`);
     }
   }
   // O contador do grupo "Favoritos" mudou.
@@ -6334,19 +6943,7 @@ async function probePeloProxy(url) {
  *
  * @param {object} channel canal escolhido
  */
-/** Ultimo canal tocado — usado pelo botao "Tentar novamente". */
-let ultimoCanalPlayback = null;
-
-// Nova tentativa: refaz o caminho inteiro (probe de tipo + player), do
-// mesmo jeito que o clique original no canal.
-if (els.overlayRetry) {
-  els.overlayRetry.addEventListener('click', () => {
-    if (ultimoCanalPlayback) playChannel(ultimoCanalPlayback);
-  });
-}
-
 function playChannel(channel) {
-  ultimoCanalPlayback = channel;
   selectChannel(channel);
   // Filmes/series: o catalogo cede lugar ao player em tela cheia.
   if (isVodKind()) {
@@ -6364,8 +6961,9 @@ function playChannel(channel) {
   // `player.load` e assincrono (troca o <video>, espera o reset): qualquer
   // excecao precisa chegar ao usuario em vez de virar "unhandled rejection".
   Promise.resolve(tocarCanal(channel)).catch((error) => {
-    const message = error?.message || 'Falha ao iniciar o playback.';
-    statusPlayer(message, true);
+    console.warn('[player] falha ao iniciar o playback:', error && error.message);
+    const message = 'Não foi possível reproduzir este canal.';
+    statusPlayer(message);
     toast(message, 'error');
   });
 }
@@ -6507,7 +7105,8 @@ function cancelarDetalhe() {
  *
  * A busca mora na pagina de busca (que fica fora da biblioteca), mas a
  * pagina de detalhes vive dentro dela: o app volta para a aba do titulo
- * (Filmes ou Series — a pagina de detalhes usa o layout de VOD) e abre o
+ * (Filmes ou Series — a pagina de detalhes usa o layout de VOD), abre na
+ * categoria do item (selecionada e visivel no painel lateral) e mostra o
  * detalhe. O playback so comeca quando o usuario escolhe "Assista agora".
  *
  * O detalhe registra que veio da pesquisa: seu botao de voltar (e o Esc)
@@ -6516,17 +7115,30 @@ function cancelarDetalhe() {
 function abrirDetalheDaBusca(item) {
   if (!item) return;
   const tipo = item.type === 'series' ? 'series' : 'movie';
+  const mudouDeAba = state.kind !== tipo;
   // A biblioteca em cena: showView recolhe a barra (e apaga o que foi
-  // digitado) — o termo volta logo abaixo, como filtro da aba.
+  // digitado) — o catalogo fica na categoria do item, nao filtrado pelo termo.
   showView('main');
-  // O termo da busca continua no filtro da aba enquanto o detalhe esta
-  // aberto; ao voltar, ele volta tambem para o campo da pagina de pesquisa.
-  state.query = buscaVodTerm;
-  els.search.value = buscaVodTerm;
-  updateSearchPlaceholder();
-  // A aba do item: a pagina de detalhes so existe no layout de VOD.
-  if (state.kind !== tipo) setKind(tipo);
-  else loadChannels({ reset: true });
+  if (mudouDeAba) {
+    state.kind = tipo;
+    state.vodContexto = null;
+    state.vodContextoDaBusca = false;
+    syncKindTabs();
+    applyKindLayout();
+  }
+  // A lista da aba abre na categoria do item escolhido (selecionada e visivel
+  // no painel lateral). Sem categoria correspondente, a aba abre no seu ponto
+  // de partida (o historico ou a primeira categoria).
+  if (!selecionarCategoriaDoItem(tipo, item)) {
+    const abertura = estadoInicialDaAba(tipo);
+    state.group = abertura.group;
+    state.favoritesOnly = false;
+    state.continueOnly = abertura.continueOnly;
+    state.recentOnly = abertura.recentOnly;
+  }
+  renderGroups();
+  revelarCategoriaSelecionada();
+  loadChannels({ reset: true });
   openVodDetail(item, true);
 }
 
@@ -6734,12 +7346,12 @@ function renderVodDetail() {
 }
 
 /**
- * Temporadas (select) + episodios da temporada ativa.
+ * Temporadas (pilulas) + episodios da temporada ativa.
  *
  * Cada episodio e uma linha larga: capa 16/9 a esquerda, numero, titulo,
- * sinopse e metadados a direita. As temporadas sao um SELECT ("Temporada 1") -
- * a pagina abre na temporada do ultimo episodio assistido (ou na primeira,
- * quando ainda nao ha progresso).
+ * sinopse e metadados a direita. As temporadas sao botoes-pilula ("Temporada
+ * 1") em uma linha rolavel - a pagina abre na temporada do ultimo episodio
+ * assistido (ou na primeira, quando ainda nao ha progresso).
  */
 /**
  * Tooltip de um episodio: a sinopse e o resto do que a API diz dele.
@@ -6809,19 +7421,22 @@ function criarThumbEpisodio(ep, capaDaSerie, ativa, salvo) {
  * Numero, titulo, sinopse e etiquetas do episodio.
  * @returns {HTMLSpanElement} o bloco `.vd-ep-info`
  */
-function criarInfoEpisodio(ep, ativa, pct, temProgresso) {
+/**
+ * Titulo, sinopse e etiquetas do episodio. Quando ha progresso, a marca
+ * mostra o momento onde a reproducao parou (mm:ss ou h:mm:ss), nao a
+ * porcentagem (a barra sobre a capa ja indica o avanco).
+ * @returns {HTMLSpanElement} o bloco `.vd-ep-info`
+ */
+function criarInfoEpisodio(ep, epSalvo) {
   const info = document.createElement('span');
   info.className = 'vd-ep-info';
 
   const head = document.createElement('span');
   head.className = 'vd-ep-head';
-  const num = document.createElement('span');
-  num.className = 'vd-ep-num';
-  num.textContent = `T${ativa.temporada} \u00b7 E${ep.num}`;
   const nome = document.createElement('span');
   nome.className = 'vd-ep-title';
   nome.textContent = ep.titulo || `Epis\u00f3dio ${ep.num}`;
-  head.append(num, nome);
+  head.appendChild(nome);
   info.appendChild(head);
 
   const plot = document.createElement('span');
@@ -6841,22 +7456,19 @@ function criarInfoEpisodio(ep, ativa, pct, temProgresso) {
     tag.textContent = texto;
     meta.appendChild(tag);
   }
-  if (temProgresso) {
+  if (epSalvo) {
+    const posicao = Number(epSalvo.position) || 0;
+    const pct = progressPercent(epSalvo.position, epSalvo.duration);
     const marca = document.createElement('span');
     marca.className = 'vd-ep-pct';
-    marca.textContent = `Assistido ${Math.round(pct)}%`;
+    marca.textContent = `Parou em ${formatClock(posicao)}`;
+    marca.title = `Parou em ${formatClock(posicao)} (${Math.round(pct)}% assistido)`;
     meta.appendChild(marca);
   }
   info.appendChild(meta);
   return info;
 }
 
-/**
- * O episodio como "canal" sintetico, para o player e o proxy (que so
- * conhecem a URL). O id local e deterministico: a serie muda, o id muda
- * junto. `cardId`/`seriesId` fazem o "Continue Assistindo" reconhecer a
- * serie como uma entrada so, em qualquer categoria.
- */
 function canalDoEpisodio(ep, ativa, detalhe) {
   return {
     id: localId(ep.url),
@@ -6877,13 +7489,17 @@ function canalDoEpisodio(ep, ativa, detalhe) {
   };
 }
 
-/** Monta as opcoes do select de temporadas (nome, estreia, total, nota). */
-function opcoesDeTemporada(temporadas, infos) {
+/** Monta os botoes-pilula de temporada (nome, estreia, total, nota). */
+function botoesDeTemporada(temporadas, infos, selecionada, aoEscolher) {
   const infoDe = (temporada) => infos.find((s) => String(s.temporada) === String(temporada)) || null;
   return temporadas.map((t) => {
-    const opcao = document.createElement('option');
-    opcao.value = String(t.temporada);
-    opcao.textContent = `Temporada ${t.temporada}`;
+    const valor = String(t.temporada);
+    const botao = document.createElement('button');
+    botao.type = 'button';
+    botao.className = 'chip vd-season';
+    botao.dataset.temporada = valor;
+    botao.textContent = `Temporada ${t.temporada}`;
+    botao.setAttribute('aria-pressed', String(valor === selecionada));
     const total = Array.isArray(t.episodios) ? t.episodios.length : 0;
     const info = infoDe(t.temporada);
     const extras = [];
@@ -6892,8 +7508,9 @@ function opcoesDeTemporada(temporadas, infos) {
     // a temporada inteira, a lista traz o que veio na resposta).
     if (info && info.total && info.total !== total) extras.push(`${info.total} epis\u00f3dios`);
     if (info && info.nota) extras.push(`nota ${String(info.nota.toFixed(1)).replace('.', ',')}`);
-    opcao.title = `Temporada ${t.temporada} \u2014 ${total} epis\u00f3dio${total === 1 ? '' : 's'}${extras.length ? ` \u00b7 ${extras.join(' \u00b7 ')}` : ''}`;
-    return opcao;
+    botao.title = `Temporada ${t.temporada} \u2014 ${total} epis\u00f3dio${total === 1 ? '' : 's'}${extras.length ? ` \u00b7 ${extras.join(' \u00b7 ')}` : ''}`;
+    botao.addEventListener('click', () => aoEscolher(valor));
+    return botao;
   });
 }
 
@@ -6918,16 +7535,28 @@ function renderVdEpisodes(dados) {
     salvo,
   ));
 
-  // As opcoes do select: cada uma troca a lista de episodios. O bloco
-  // `seasons` da API da o nome, a capa, a estreia e o total de cada uma.
+  // As pilulas: cada uma troca a lista de episodios. O bloco `seasons` da
+  // API da o nome, a capa, a estreia e o total de cada uma.
   const infos = Array.isArray(dados && dados.temporadaInfos) ? dados.temporadaInfos : [];
-  els.vdSeasons.replaceChildren(...opcoesDeTemporada(temporadas, infos));
-  els.vdSeasons.value = String(state.vodDetail.temporada);
-  // Trocar a temporada redesenha a grade de episodios.
-  els.vdSeasons.onchange = () => {
-    state.vodDetail.temporada = els.vdSeasons.value;
+  const temporadaAtiva = String(state.vodDetail.temporada);
+  els.vdSeasons.replaceChildren(...botoesDeTemporada(temporadas, infos, temporadaAtiva, (valor) => {
+    // Trocar a temporada redesenha a grade de episodios.
+    if (valor === String(state.vodDetail.temporada)) return;
+    state.vodDetail.temporada = valor;
     renderVdEpisodes(state.vodDetail.dados);
-  };
+  }));
+
+  // Com muitas temporadas a linha rola; mantem a pilula ativa visivel.
+  const pilulaAtiva = els.vdSeasons.querySelector('[aria-pressed="true"]');
+  if (pilulaAtiva) {
+    const caixa = els.vdSeasons.getBoundingClientRect();
+    const pilula = pilulaAtiva.getBoundingClientRect();
+    if (caixa.width > 0 && pilula.left < caixa.left) {
+      els.vdSeasons.scrollLeft -= caixa.left - pilula.left;
+    } else if (caixa.width > 0 && pilula.right > caixa.right) {
+      els.vdSeasons.scrollLeft += pilula.right - caixa.right;
+    }
+  }
 
   const ativa = temporadas.find((t) => String(t.temporada) === String(state.vodDetail.temporada)) || temporadas[0];
   const capaDaSerie = (dados && dados.capa) || '';
@@ -6956,9 +7585,9 @@ function renderVdEpisodes(dados) {
     const dica = dicaDoEpisodio(ep);
     if (dica) botao.title = dica;
 
-    const { thumb, pct } = criarThumbEpisodio(ep, capaDaSerie, ativa, salvo);
+    const { thumb } = criarThumbEpisodio(ep, capaDaSerie, ativa, salvo);
     const epSalvo = episodeProgressOf(salvo, ep.url, ativa.temporada, ep.num);
-    const info = criarInfoEpisodio(ep, ativa, pct, Boolean(epSalvo));
+    const info = criarInfoEpisodio(ep, epSalvo);
     botao.append(thumb, info);
 
     // Episodio como canal sintetico: o player e o proxy conhecem somente a
@@ -7241,6 +7870,9 @@ let searchTimer = null;
  * @param {string} query o texto digitado (sem espacos nas pontas)
  */
 function aplicarBusca(query) {
+  // So' o resultado que veio da digitacao ganha a animacao de surgimento;
+  // abrir a busca pela lupa mostra a previa direto.
+  els.searchPage.classList.add('busca-digitada');
   if (els.searchPage.hidden) {
     // Ainda nao esta na pagina de pesquisa: abre ela (sem roubar o foco de
     // quem esta digitando) e pesquisa o termo.
@@ -7252,7 +7884,9 @@ function aplicarBusca(query) {
 
 els.search.addEventListener('input', () => {
   clearTimeout(searchTimer);
-  searchTimer = setTimeout(() => aplicarBusca(els.search.value.trim()), 300);
+  // A busca so dispara quando a pessoa para de digitar (500 ms): evita o
+  // "pisca-pisca" dos resultados a cada tecla.
+  searchTimer = setTimeout(() => aplicarBusca(els.search.value.trim()), 500);
 });
 
 // Enter aplica a busca na hora (sem esperar o debounce).
@@ -7305,7 +7939,14 @@ els.backCatalog.addEventListener('click', () => {
 // Sair da tela cheia do player devolve para a pagina de detalhes do item:
 // o catalogo continua a um clique de la (botao "↩" da pagina de detalhes).
 document.addEventListener('fullscreenchange', () => {
-  if (document.fullscreenElement) return; // entrou em tela cheia
+  const emTelaCheia = Boolean(document.fullscreenElement);
+  if (els.ctlFullscreen) {
+    const rotulo = emTelaCheia ? 'Sair da tela cheia' : 'Tela cheia';
+    els.ctlFullscreen.setAttribute('aria-label', rotulo);
+    els.ctlFullscreen.title = rotulo;
+    els.ctlFullscreen.classList.toggle('em-tela-cheia', emTelaCheia);
+  }
+  if (emTelaCheia) return; // entrou em tela cheia
   if (!els.mainLayout.classList.contains('playing')) return;
   if (!isVodKind()) return;
   voltarParaDetalhes();
@@ -7393,10 +8034,10 @@ document.addEventListener('keydown', (event) => {
     if (interactive) return;
     event.preventDefault();
     if (els.video.paused) els.video.play().catch(() => {});
-    else els.video.pause();
+    // Canal ao vivo nao pausa: so' o VOD alterna play/pausa.
+    else if (!playerAoVivo) els.video.pause();
   } else if (event.key.toLowerCase() === 'f' && !interactive) {
-    if (document.fullscreenElement) document.exitFullscreen?.().catch(() => {});
-    else els.video.requestFullscreen?.().catch(() => {});
+    alternarTelaCheiaPlayer();
   } else if (event.key.toLowerCase() === 'm' && !interactive) {
     els.video.muted = !els.video.muted;
   } else if ((event.key === 'ArrowDown' || event.key === 'ArrowUp') && !interactive) {
@@ -7457,16 +8098,18 @@ async function repetirCarga(url, carregar) {
 const splash = document.getElementById('splash');
 const splashErro = document.getElementById('splash-erro');
 const splashErroDetalhe = document.getElementById('splash-erro-detalhe');
-const splashVoltar = document.getElementById('splash-voltar');
 let splashInicio = Date.now();
 let splashEncerrado = false;
 // Cargas que precisam terminar antes de fechar a splash (playlist).
 let splashPendencias = 0;
-// Erro na tela de carregamento: a splash so' fecha quando o usuario clicar
-// em "Voltar" (ou por seguranca).
+// Erro na tela de carregamento: a splash mostra o motivo por alguns instantes
+// e depois se fecha sozinha (sem botao).
 let splashComErro = false;
 /** Timer de seguranca da splash (cancelado quando ela fecha antes). */
 let splashTimeout = null;
+/** Tempo que o aviso de erro fica visivel antes da splash fechar sozinha. */
+const SPLASH_ERRO_MS = 2500;
+let splashErroTimer = null;
 
 /** Baixa o EPG depois da playlist, em segundo plano (fora da splash). */
 async function carregarEpgDepois(url) {
@@ -7479,10 +8122,19 @@ async function carregarEpgDepois(url) {
 /** Registra uma carga que precisa terminar antes de fechar a splash. */
 function splashAguardar(promise) {
   splashPendencias += 1;
-  return promise.finally(() => {
-    splashPendencias -= 1;
-    esconderSplash();
-  });
+  // No erro quem fecha e' o aviso da splash (mostrarErroSplash + timer); se
+  // fechasse aqui antes do catch, o erro nem apareceria na tela.
+  return promise.then(
+    (valor) => {
+      splashPendencias -= 1;
+      esconderSplash();
+      return valor;
+    },
+    (erro) => {
+      splashPendencias -= 1;
+      throw erro;
+    },
+  );
 }
 
 /**
@@ -7508,12 +8160,15 @@ function mostrarSplash() {
   splashInicio = Date.now();
   splashEncerrado = false;
   splashComErro = false;
+  if (splashErroTimer) {
+    clearTimeout(splashErroTimer);
+    splashErroTimer = null;
+  }
   splash.hidden = false;
   splash.classList.remove('saindo', 'erro');
   splash.setAttribute('aria-label', 'Carregando Nox Player');
   if (splashErro) splashErro.hidden = true;
   if (splashErroDetalhe) splashErroDetalhe.textContent = '';
-  if (splashVoltar) splashVoltar.hidden = true;
   armarTimeoutSplash();
 }
 
@@ -7534,10 +8189,13 @@ function mostrarErroSplash(mensagem) {
   }
   if (splashErroDetalhe) splashErroDetalhe.textContent = String(mensagem || '').trim();
   if (splashErro) splashErro.hidden = false;
-  if (splashVoltar) {
-    splashVoltar.hidden = false;
-    splashVoltar.focus({ preventScroll: true });
-  }
+  // O aviso aparece por alguns instantes e a splash se fecha sozinha.
+  if (splashErroTimer) clearTimeout(splashErroTimer);
+  splashErroTimer = setTimeout(() => {
+    splashErroTimer = null;
+    splashComErro = false;
+    esconderSplash(true);
+  }, SPLASH_ERRO_MS);
 }
 
 /** Esconde a splash com um minimo de visibilidade e um fade curto. */
@@ -7546,24 +8204,24 @@ function esconderSplash(forcar = false) {
   // Enquanto houver carga pendente (playlist), a splash continua. O timeout
   // de seguranca pode forcar o fechamento.
   if (splashPendencias > 0 && !forcar) return;
-  // Com erro na tela, a splash espera o usuario clicar em "Voltar".
+  // Com erro na tela, a splash espera o timer do aviso (fechamento sozinho).
   if (splashComErro && !forcar) return;
   splashComErro = false;
   splashEncerrado = true;
-  // A splash fechou: o timer de seguranca nao tem mais o que fazer.
+  // A splash fechou: os timers pendentes nao tem mais o que fazer.
   if (splashTimeout) {
     clearTimeout(splashTimeout);
     splashTimeout = null;
+  }
+  if (splashErroTimer) {
+    clearTimeout(splashErroTimer);
+    splashErroTimer = null;
   }
   const espera = Math.max(0, 700 - (Date.now() - splashInicio));
   setTimeout(() => {
     splash.classList.add('saindo');
     setTimeout(() => { splash.hidden = true; }, 380);
   }, espera);
-}
-
-if (splashVoltar) {
-  splashVoltar.addEventListener('click', () => esconderSplash(true));
 }
 
 armarTimeoutSplash();
