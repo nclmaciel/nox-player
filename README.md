@@ -78,6 +78,14 @@ o padrão é `0000`. Se o `config.json` e o backup `.bak` estiverem corrompidos,
 o controle dos pais bloqueia tudo (fail-closed) até o arquivo ser corrigido ou
 removido.
 
+**Fotos do elenco (opcional):** a API do provedor manda o elenco como texto.
+Para ver os retratos dos atores nos detalhes de filmes e séries, configure uma
+chave do [TMDB](https://www.themoviedb.org/) (conta gratuita → *Settings →
+API*): cole a chave v3 (ou o read access token v4) em **Configurações → Fotos
+do elenco**. A chave fica no `config.json` deste computador; a alternativa é a
+variável `TMDB_API_KEY`. Sem chave, os detalhes continuam mostrando o elenco em
+texto.
+
 ### Bandeja do sistema
 
 O **X** da janela **encerra o app** (e o servidor local junto). Quem prefere
@@ -102,6 +110,7 @@ npm run desktop -- --tray     # ou NOX_START_HIDDEN=1
 | `NOX_CACHE_DIR` | onde ficam as playlists baixadas (padrão `.cache/`) |
 | `NOX_CONFIG` | caminho do `config.json` |
 | `NOX_TOKEN` | token de sessão da API local (gerado sozinho no primeiro uso, salvo no `config.json`) |
+| `TMDB_API_KEY` | chave v3 ou read access token v4 do TMDB: liga as fotos do elenco nos detalhes (opcional; tem prioridade sobre a chave salva) |
 | `ALLOW_PRIVATE_TARGETS` | `1` desliga o filtro anti-SSRF (permite stream em IPs privados, p.ex. um NAS) |
 
 ## Segurança da API local

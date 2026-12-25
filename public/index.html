@@ -198,6 +198,10 @@
               </div>
               <p class="vd-plot" id="vd-plot"></p>
               <p class="vd-cast" id="vd-cast"></p>
+              <!-- Fotos do elenco (TMDB): a fileira so aparece quando ha' chave
+                   configurada e o titulo tem id no TMDB. Sem isso, o elenco em
+                   texto acima continua valendo. -->
+              <div class="vd-cast-fotos" id="vd-cast-fotos" hidden aria-label="Elenco"></div>
               <div class="vd-actions">
                 <button type="button" class="btn primary vd-watch" id="vd-watch">▶ Assista agora</button>
                 <button type="button" class="btn ghost vd-trailer" id="vd-trailer" hidden title="Abre o trailer no YouTube">Trailer</button>
@@ -375,6 +379,32 @@
                 </div>
               </form>
               <ul class="pl-list" id="playlists-list"></ul>
+            </div>
+
+            <div class="card">
+              <button type="button" class="card-head card-toggle" aria-expanded="false" aria-controls="cfg-tmdb">
+                <h3>Fotos do elenco</h3>
+                <svg class="card-chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6" /></svg>
+              </button>
+              <div class="card-body" id="cfg-tmdb" hidden>
+                <p class="muted" id="tmdb-status">Carregando…</p>
+                <form id="tmdb-form" class="tmdb-form" autocomplete="off">
+                  <div class="field">
+                    <label for="tmdb-chave">Chave do TMDB</label>
+                    <input id="tmdb-chave" name="tmdb-chave" type="password" spellcheck="false"
+                           autocomplete="off" placeholder="Chave v3 ou token de leitura v4" />
+                  </div>
+                  <p class="muted tmdb-dica">
+                    Crie uma conta gratis no
+                    <a href="https://www.themoviedb.org/" target="_blank" rel="noopener noreferrer">TMDB</a>
+                    e copie a chave em <em>Settings → API</em>. A chave fica salva neste computador.
+                  </p>
+                  <div class="btn-row">
+                    <button type="submit" class="btn primary">Salvar</button>
+                    <button type="button" class="btn ghost" id="tmdb-remover" hidden>Remover</button>
+                  </div>
+                </form>
+              </div>
             </div>
 
             <div class="card">
