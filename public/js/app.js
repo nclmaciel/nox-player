@@ -1436,6 +1436,66 @@ function alternarTelaCheiaPlayer() {
   alvo.requestFullscreen?.().catch(() => {});
 }
 
+/** Passo das setas cima/baixo no volume (mesmo incremento do slider). */
+const PASSO_VOLUME_SETA = 0.05;
+/** Quanto as setas esquerda/direita pulam no VOD, em segundos. */
+const PULO_SETA_SEGUNDOS = 10;
+
+/**
+ * Sobe/desce o volume pelas setas cima/baixo.
+ *
+ * Seta para cima tira do mudo (preservando o volume guardado); seta para
+ * baixo so' desce enquanto ha som. A barra de controles reaparece para o
+ * usuario ver o novo nivel; o evento `volumechange` cuida do icone e de
+ * salvar a preferencia.
+ *
+ * @param {number} direcao 1 sobe, -1 desce
+ */
+function ajustarVolumePelasSetas(direcao) {
+  const video = els.video;
+  if (!video) return;
+  if (direcao > 0) {
+    if (video.muted) {
+      video.muted = false;
+      if (video.volume === 0) video.volume = PASSO_VOLUME_SETA;
+    } else {
+      video.volume = Math.min(1, Math.round((video.volume + PASSO_VOLUME_SETA) * 100) / 100);
+    }
+  } else {
+    if (video.muted || video.volume === 0) return;
+    const volume = Math.max(0, Math.round((video.volume - PASSO_VOLUME_SETA) * 100) / 100);
+    video.volume = volume;
+    video.muted = volume === 0;
+  }
+  atualizarIconeSom();
+  mostrarControles(true);
+}
+
+/**
+ * Avanca/retrocede o VOD pelas setas esquerda/direita.
+ *
+ * Canais ao vivo nao tem linha do tempo para pular: nesse caso a funcao
+ * devolve false para a tecla seguir o fluxo normal.
+ *
+ * @param {number} segundos positivo avanca, negativo retrocede
+ * @returns {boolean} true quando o atalho tratou a tecla
+ */
+function pularVodPelasSetas(segundos) {
+  if (playerAoVivo || !player.currentChannel) return false;
+  const video = els.video;
+  if (!video) return false;
+  const duracao = Number.isFinite(video.duration) ? video.duration : 0;
+  if (!(duracao > 0)) return false;
+  const atual = Number.isFinite(video.currentTime) ? video.currentTime : 0;
+  const destino = Math.max(0, Math.min(duracao, atual + segundos));
+  if (destino !== atual) {
+    try { video.currentTime = destino; } catch { return false; }
+    atualizarControlesVod();
+  }
+  mostrarControles(true);
+  return true;
+}
+
 /**
  * Liga o modo de controles do playback.
  *
@@ -8040,7 +8100,20 @@ document.addEventListener('keydown', (event) => {
     alternarTelaCheiaPlayer();
   } else if (event.key.toLowerCase() === 'm' && !interactive) {
     els.video.muted = !els.video.muted;
+  } else if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') {
+    if (interactive) return;
+    const passo = event.key === 'ArrowRight' ? PULO_SETA_SEGUNDOS : -PULO_SETA_SEGUNDOS;
+    if (pularVodPelasSetas(passo)) event.preventDefault();
   } else if ((event.key === 'ArrowDown' || event.key === 'ArrowUp') && !interactive) {
+    // Player em cena e foco fora da lista de canais: setas verticais mexem
+    // no volume. Sobre uma linha da lista o foco continua navegando nela.
+    const emLinhaDeCanal = target && typeof target.closest === 'function' && target.closest('.channel');
+    const playerEmCena = Boolean(player.currentChannel) && !els.mainLayout.hidden;
+    if (playerEmCena && !emLinhaDeCanal) {
+      event.preventDefault();
+      ajustarVolumePelasSetas(event.key === 'ArrowUp' ? 1 : -1);
+      return;
+    }
     // Fora da aba Canais a lista esta escondida: nao roubar as setas.
     if (els.channels.hidden) return;
     const rows = [...els.channels.querySelectorAll('.channel')];
