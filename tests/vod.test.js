@@ -121,15 +121,15 @@ test('episodeTitle tira o codigo do episodio do titulo', () => {
 });
 
 test('formatDuration entende HH:MM:SS e segundos', () => {
-  assert.equal(formatDuration('01:33:52'), '01:33:52');
-  assert.equal(formatDuration(5612), '1h 34min');
-  assert.equal(formatDuration(300), '5 min');
+  assert.equal(formatDuration('01:33:52'), '1h 34m');
+  assert.equal(formatDuration(5612), '1h 34m');
+  assert.equal(formatDuration(300), '5m');
   assert.equal(formatDuration(''), '');
 });
 
 test('formatMinutes formata o tempo de episodio do provedor', () => {
-  assert.equal(formatMinutes(45), '45 min');
-  assert.equal(formatMinutes('52'), '52 min');
+  assert.equal(formatMinutes(45), '45m');
+  assert.equal(formatMinutes('52'), '52m');
   assert.equal(formatMinutes(0), '');
 });
 
@@ -241,7 +241,7 @@ test('normalizeSeries monta temporadas e URL de episodio', () => {
   assert.equal(detail.seriesId, '9');
   assert.equal(detail.titulo, 'Serie');
   assert.equal(detail.nota, 8);
-  assert.equal(detail.duracao, '45 min');
+  assert.equal(detail.duracao, '45m');
   assert.equal(detail.temporadas.length, 1);
   assert.equal(detail.temporadas[0].temporada, '1');
   // episodios ordenados por numero
@@ -249,7 +249,7 @@ test('normalizeSeries monta temporadas e URL de episodio', () => {
   assert.equal(detail.temporadas[0].episodios[0].url, 'http://h/series/u/p/102.mp4');
   assert.equal(detail.temporadas[0].episodios[1].url, 'http://h/series/u/p/101.mkv');
   assert.equal(detail.temporadas[0].episodios[0].duracao, '');
-  assert.equal(detail.temporadas[0].episodios[1].duracao, '00:42:00');
+  assert.equal(detail.temporadas[0].episodios[1].duracao, '42m');
 });
 
 test('normalizeSeries marca o episodio que esta na URL do canal', () => {
@@ -292,7 +292,7 @@ test('normalizeSeries leva para o cliente tudo o que a API diz do episodio', () 
   const ep = detail.temporadas[0].episodios[0];
   assert.equal(ep.titulo, 'Episódio 1');
   assert.equal(ep.plot, 'A familia vizinha se muda para o bairro.');
-  assert.equal(ep.duracao, '00:22:15');
+  assert.equal(ep.duracao, '22m');
   assert.equal(ep.duracaoSegundos, 1335);
   assert.equal(ep.lancamento, '01/01/2018');
   assert.equal(ep.nota, 8.4);
@@ -300,7 +300,7 @@ test('normalizeSeries leva para o cliente tudo o que a API diz do episodio', () 
   assert.equal(ep.ext, 'mkv');
   assert.equal(ep.adicionado, '08/01/2025');
   assert.equal(ep.tmdb, '99');
-  assert.equal(ep.tempoExibicao, '22 min');
+  assert.equal(ep.tempoExibicao, '22m');
   assert.equal(ep.temporada, '1');
   assert.deepEqual(ep.legendas, []);
   // O JSON cru nao viaja mais para o cliente.

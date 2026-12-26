@@ -1834,11 +1834,12 @@ section.vod-detail[hidden] { display: none !important; }
  * encosta no fundo da pagina). */
 .vd-hero {
   position: relative;
-  /* Titulo em posicao FIXA: o conteudo e' alinhado ao TOPO, entao uma sinopse
-     maior cresce para baixo e nunca empurra o titulo para cima. Vale para
-     filmes e series. */
+  /* Titulo em posicao FIXA: o conteudo e' alinhado ao TOPO (mesma posicao de
+     filmes e series), entao uma sinopse maior cresce para baixo e nunca
+     empurra o titulo para cima. Os 90px deixam o bloco um pouco abaixo do
+     topo, sem centralizar. */
   min-height: 460px;
-  padding-top: 70px;
+  padding-top: 90px;
   display: flex;
   align-items: flex-start;
   background: var(--nox-surface-1);
@@ -1919,15 +1920,84 @@ section.vod-detail[hidden] { display: none !important; }
   padding: 0 clamp(18px, 3vw, 44px) 30px;
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  /* Ritmo vertical do heroi: titulo, metadata, sinopse, elenco e acoes. O gap
+     base da folga entre os blocos; os margins extras abaixo separam a sinopse
+     da metadata e destacam os botoes. */
+  gap: 14px;
 }
 
 .vd-kicker {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
   font-size: 11.5px;
   letter-spacing: var(--nox-track-wide);
   text-transform: uppercase;
   color: var(--nox-accent-text);
 }
+
+/* Estrelas da nota dentro da linha de metadata: um pouco maiores que o corpo
+   do kicker, para ficar legivel. O preenchimento (fill) precisa do MESMO
+   font-size/letter-spacing do base, ou as estrelas coloridas nao cobrem as
+   cinzas uma sobre a outra (parecem duplicadas/desalinhadas). */
+.vd-kicker .stars-wrap {
+  font-size: 16px;
+  line-height: 1;
+  letter-spacing: 2px;
+  flex: 0 0 auto;
+  /* O glyph das estrelas assenta mais fundo no quadrante do corpo: sobe
+     levemente para casar com a altura do texto em caixa alta. */
+  transform: translateY(-2px);
+}
+
+/* O base e' inline por padrao e ficava mais alto que o wrap (a caixa do
+   glifo ultrapassava o line-height 1): como block, base e fill ficam na
+   mesma caixa e o preenchimento cobre as estrelas cinzas certinho. */
+.vd-kicker .stars-base {
+  display: inline-block;
+  line-height: 1;
+  vertical-align: top;
+}
+
+.vd-kicker .stars-fill {
+  font-size: 16px;
+  line-height: 1;
+  letter-spacing: 2px;
+}
+
+/* Classificacao indicativa no fim da linha de metadata: quadro colorido com a
+   idade ("L", "10", "12+"...). O retangulo acompanha a altura do texto e nao
+   quebra o gap da linha. */
+.vd-kicker .vd-kicker-classificacao {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  /* Quadro quadrado: pode ficar mais alto que a linha do kicker (o pedido foi
+     esse), entao o tamanho e fixo e o texto entra centralizado. */
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border-radius: 5px;
+  font-size: 11px;
+  font-weight: 800;
+  line-height: 1;
+  letter-spacing: 0;
+  flex: 0 0 auto;
+  background: #52525b;
+  color: #fff;
+}
+
+/* Cores da referencia de idade: L verde, 10 azul, 12 amarelo, 14 laranja,
+   16 vermelho, 18 borda escura. Amarelo/laranja usam texto escuro para
+   manter o contraste. */
+.vd-kicker .vd-idade-l { background: #22c55e; color: #052e16; }
+.vd-kicker .vd-idade-10 { background: #3b82f6; color: #fff; }
+.vd-kicker .vd-idade-12 { background: #facc15; color: #1c1917; }
+.vd-kicker .vd-idade-14 { background: #fb923c; color: #1c1917; }
+.vd-kicker .vd-idade-16 { background: #ef4444; color: #fff; }
+.vd-kicker .vd-idade-18 { background: #000; color: #fff; }
+.vd-kicker .vd-idade-neutro { background: #52525b; color: #fff; }
 
 .vd-title {
   margin: 0;
@@ -1964,7 +2034,7 @@ section.vod-detail[hidden] { display: none !important; }
 /* Sinopse: fica no heroi, acima do elenco, para a descricao ser lida antes
  * dos creditos. */
 .vd-plot {
-  margin: 2px 0 0;
+  margin: 4px 0 0;
   font-size: 14.5px;
   line-height: 1.7;
   color: var(--nox-text-2);
@@ -1981,14 +2051,19 @@ section.vod-detail[hidden] { display: none !important; }
   align-items: center;
   gap: 10px;
   flex-wrap: wrap;
-  margin-top: 4px;
+  margin-top: 10px;
 }
 
-.vd-actions .vd-watch { border-radius: 999px; padding: 11px 28px; font-size: 14.5px; font-weight: 700; }
+.vd-actions .vd-watch { display: inline-flex; align-items: center; gap: 8px; border-radius: 999px; padding: 11px 28px; font-size: 14.5px; font-weight: 700; }
+/* Triangulo de play separado do rotulo: o gap do botao cuida da folga, e o
+   line-height 1 evita que o glifo empurre a altura do botao. */
+.vd-actions .vd-watch .vd-watch-icone { line-height: 1; }
 /* Trailer e favoritar: fundo escuro de sempre com contorno discreto; no hover
  * entra o mesmo veu cinza claro do botao de voltar. */
-.vd-actions .vd-trailer { display: inline-flex; align-items: center; justify-content: center; height: 42px; border: 1px solid var(--nox-line-2); border-radius: 999px; padding: 0 20px; font-size: 13.5px; background: var(--nox-surface-2); } /* fundo instantaneo: transicao translucida sobre a arte de fundo tremulava */
-.vd-actions .vd-fav { border: 1px solid var(--nox-line-2); border-radius: 999px; width: 42px; height: 42px; padding: 0; font-size: 19px; background: var(--nox-surface-2); color: var(--text); transition: color 0.16s ease; } /* fundo instantaneo pelo mesmo motivo */
+/* Trailer e favoritar acompanham a altura do botao continuar/assistir agora
+   (46px), para a fileira de acoes ficar com o mesmo tamanho em toda a altura. */
+.vd-actions .vd-trailer { display: inline-flex; align-items: center; justify-content: center; height: 46px; border: 1px solid var(--nox-line-2); border-radius: 999px; padding: 0 20px; font-size: 13.5px; background: var(--nox-surface-2); } /* fundo instantaneo: transicao translucida sobre a arte de fundo tremulava */
+.vd-actions .vd-fav { border: 1px solid var(--nox-line-2); border-radius: 999px; width: 46px; height: 46px; padding: 0; font-size: 19px; background: var(--nox-surface-2); color: var(--text); transition: color 0.16s ease; } /* fundo instantaneo pelo mesmo motivo */
 .vd-actions .vd-trailer:hover,
 .vd-actions .vd-fav:hover { background: rgba(var(--nox-text-rgb), 0.16); }
 /* Hover no favoritar: a estrela vazada fica amarela (pre-visualizacao). */
@@ -2109,7 +2184,10 @@ section.vod-detail.sem-episodios .vd-hero {
   transition: background var(--nox-dur) var(--nox-ease);
 }
 
-.vd-ep-btn:hover { background: var(--nox-glass-2); }
+/* Hover do episodio em CINZA neutro (vidro violeta --nox-glass-2 deixava o
+   botao roxo ao passar o cursor). O branco suave da marca, em baixa opacidade,
+   da o lifted grafite sem matiz violeta. */
+.vd-ep-btn:hover { background: rgba(245, 243, 250, 0.08); }
 
 .vd-ep-btn:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: -3px; }
 
@@ -2385,9 +2463,10 @@ section.vod-detail [hidden] { display: none !important; }
 .home-faixa-mais:hover { text-decoration: underline; }
 .home-faixa-mais:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
 
-/* O trilho mostra 10 cartoes de uma vez, sem barra de rolagem, setas nem
-   degradê. A largura do cartao vem do JS (`--home-cartao`) e e' calculada
-   para os 10 caberem na largura da faixa e as faixas caberem na altura. */
+/* O trilho mostra os cartoes que cabem na largura, sem barra de rolagem,
+   setas nem degradê. A largura do cartao vem do JS (`--home-cartao`) e tem um
+   piso (`HOME_CARTAO_MIN`): quando os 10 nao cabem, a faixa esconde os
+   extras em vez de encolher o cartao. */
 .home-faixa-trilho.vod-grid {
   /* O trilho tem overflow-y: hidden; sem este respiro a sombra do hover (e o
      zoom da capa) era cortada na borda de cima. */
@@ -2408,6 +2487,24 @@ section.vod-detail [hidden] { display: none !important; }
   max-width: none;
   min-width: 0;
   scroll-snap-align: start;
+}
+/* Quando a tela e' estreita, a faixa mostra menos cartoes (o JS marca os
+   extras com `hidden`). Sem esta regra o `display: block` do cartao vencia o
+   `[hidden]` padrao e os cartoes continuavam ocupando espaco. */
+.home-faixa-trilho.vod-grid .vod-card[hidden] {
+  display: none;
+}
+
+/* Cartao destaque (o primeiro da faixa): horizontal, com a capa horizontal
+   (backdrop) que a API fornece. A altura e' a MESMA dos cartoes 2:3
+   (`--home-destaque-altura`), entao destaque e vizinhos ficam alinhados; a
+   largura (`--home-destaque-largura`) e' ajustada pelo JS para preencher a
+   faixa sem sobrar vazio a direita. O seletor repete `.vod-card` para vencer a
+   largura/proporcao fixas acima. */
+.home-faixa-trilho.vod-grid .vod-card.vod-card--destaque {
+  flex: 0 0 var(--home-destaque-largura, calc(var(--home-cartao, 150px) * 8 / 3));
+  height: var(--home-destaque-altura, calc(var(--home-cartao, 150px) * 3 / 2));
+  aspect-ratio: auto;
 }
 
 /* Na tela inicial o titulo ocupa ate duas linhas: em telas medias (1400 px)

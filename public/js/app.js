@@ -2697,8 +2697,33 @@ function renderHome() {
 // Os cartoes sao os mesmos do catalogo de Filmes/Series (capa + nome): o
 // clique abre a pagina de detalhes do titulo.
 
-/** Quantos cartoes cada faixa mostra (sem setas, sem barra e sem degradê). */
+/** Quantos cartoes cada faixa mostra no maximo (sem setas, sem barra e sem degradê). */
 const HOME_FAIXA_ITENS = 10;
+
+/**
+ * Largura minima do cartao das faixas da home.
+ *
+ * A regra pedida e' nao encolher o cartao: quando a tela e' estreita (ou a
+ * altura apertada), a faixa mostra MENOS cartoes em vez de deixar os 10 com
+ * tamanho ilegivel. O valor fica acima do minimo antigo (72px) para o poster
+ * continuar legivel.
+ */
+const HOME_CARTAO_MIN = 150;
+
+/**
+ * Fator de largura do cartao destaque (o primeiro da faixa).
+ *
+ * O cartao normal e' 2:3 (altura = largura * 3/2). O destaque e' 16:9 com a
+ * MESMA altura, logo a largura e' (3/2) / (9/16) = 8/3 vezes a do normal. Assim
+ * os dois ficam alinhados embaixo e o destaque e' horizontal de verdade.
+ */
+const HOME_DESTAQUE_FATOR = 8 / 3;
+
+/** Cache das artes dos destaques ja buscados (id -> { fundo, capa }). */
+const fundosHome = new Map();
+/** Requisicoes de backdrop em voo (id -> Promise): evita repetir a mesma
+ *  consulta quando a home e' redesenhada antes de a primeira responder. */
+const fundosHomeEmAlta = new Map();
 
 /** Numero usado para dar um id unico ao trilho de cada faixa. */
 let homeFaixaNumero = 0;
@@ -2715,10 +2740,6 @@ let homeFaixas = {
   prontas: false,
   filmes: [],
   series: [],
-  continuar: [],
-  // A aba que a faixa "Continue assistindo" abre no "Ver tudo" (a que tem
-  // mais itens em andamento; as duas abrem direto em "Continue Assistindo").
-  continuarTipo: 'movie',
 };
 
 /** Geracao do carregamento: uma resposta antiga nao escreve por cima da nova. */
@@ -2793,52 +2814,7 @@ async function itensAdicionados() {
   return { filmes: caudas[0], series: caudas[1] };
 }
 
-/**
- * Faixa "Continue assistindo": os titulos comecados e nao terminados, do
- * mais recente para o mais antigo (a ordem de state.progress).
- *
- * Os ids so entram depois da validacao do servidor (validarHistorico): o
- * catalogo adulto nunca aparece aqui, nem com o PIN — mesma regra da aba
- * "Continue Assistindo". A barra de progresso vem de `progresso`, o mesmo
- * campo que o catalogo usa para desenhar o preenchimento.
- *
- * @returns {Promise<{itens: object[], tipo: string}>} itens para a faixa e a
- *   aba ('movie'|'series') que o "Ver tudo" deve abrir
- */
-async function itensContinuarAssistindo() {
-  const vazio = { itens: [], tipo: 'movie' };
-  if (!state.progress.length) return vazio;
-  try {
-    await validarHistorico();
-  } catch {
-    // Sem confirmacao do servidor os historicos ficam fechados (regra do app).
-    return vazio;
-  }
-  const itens = [];
-  let filmes = 0;
-  let series = 0;
-  for (const p of state.progress) {
-    if (!state.historySafe.progress.has(p.id)) continue;
-    if (p.type === 'series') series += 1; else filmes += 1;
-    itens.push({
-      id: p.id,
-      name: p.name,
-      logo: p.logo,
-      url: p.url,
-      kind: 'direct',
-      type: p.type,
-      seriesId: p.seriesId,
-      epLabel: p.epLabel,
-      epTemporada: p.epTemporada,
-      epNum: p.epNum,
-      groupLabel: 'Continue Assistindo',
-      progresso: { position: p.position, duration: p.duration },
-    });
-    if (itens.length >= HOME_FAIXA_ITENS) break;
-  }
-  if (!itens.length) return vazio;
-  return { itens, tipo: filmes >= series ? 'movie' : 'series' };
-}
+
 
 /**
  * Busca (uma vez por playlist) o que as faixas precisam do servidor.
@@ -2852,8 +2828,6 @@ async function carregarFaixasHome() {
       prontas: false,
       filmes: [],
       series: [],
-      continuar: [],
-      continuarTipo: 'movie',
     };
     return;
   }
@@ -2865,22 +2839,104 @@ async function carregarFaixasHome() {
     prontas: false,
     filmes: [],
     series: [],
-    continuar: [],
-    continuarTipo: 'movie',
   };
-  // As duas buscas sao independentes: uma falha nao derruba a outra faixa.
-  const [adicionados, continuarInfo] = await Promise.all([
-    itensAdicionados(),
-    itensContinuarAssistindo(),
-  ]).catch(() => [{ filmes: [], series: [] }, { itens: [], tipo: 'movie' }]);
+  // So o catalogo do provedor alimenta as faixas da home. A retomada de onde
+  // parou continua existindo na aba Filmes/Series ("Continue Assistindo"),
+  // mas nao ocupa mais espaco na tela inicial.
+  const adicionados = await itensAdicionados().catch(() => ({ filmes: [], series: [] }));
   if (geracao !== homeFaixasGeracao) return;
   homeFaixas.carregando = false;
   homeFaixas.prontas = true;
   homeFaixas.filmes = adicionados.filmes;
   homeFaixas.series = adicionados.series;
-  homeFaixas.continuar = continuarInfo.itens;
-  homeFaixas.continuarTipo = continuarInfo.tipo;
   if (!els.home.hidden) renderFaixasHome();
+}
+
+/**
+ * Aplica a capa horizontal (backdrop) da API ao cartao destaque de uma faixa.
+ *
+ * O backdrop vem de `/api/vod/info` (campo `fundo`) e nao existe na lista da
+ * home, entao e' buscado sob demanda e guardado em cache (`fundosHome`) - sem o
+ * cache, a consulta do provedor se repetiria a cada redesenho. Enquanto a
+ * resposta nao chega, o cartao segue com o poster normal (logo/placeholder).
+ *
+ * @param {HTMLElement} card cartao destaque (ja com a classe de largura)
+ * @param {object} item canal da home (movie/series)
+ */
+/**
+ * Busca o backdrop (capa horizontal) de um titulo, repetindo em caso de falha.
+ *
+ * Na abertura da home as consultas de capas e a do destaque dividem as
+ * conexoes do provedor; uma delas pode esbarrar no limite e devolver erro. Sem
+ * repeticao, o destaque ficaria sem arte para sempre (a primeira falha nao
+ * tenta de novo). O resultado bom fica no cache (`fundosHome`).
+ *
+ * @param {string} id canal do titulo
+ * @param {number} [tentativa] controle interno da repeticao
+ * @returns {Promise<{fundo: string, capa: string}>} as urls ('' quando falha)
+ */
+function buscarFundoHome(id, tentativa = 0) {
+  const repetir = () => (tentativa >= 2
+    ? { fundo: '', capa: '' }
+    : new Promise((resolve) => setTimeout(resolve, 1200 * (tentativa + 1)))
+      .then(() => buscarFundoHome(id, tentativa + 1)));
+  return api.vodInfo(id).then((resposta) => {
+    const detalhe = (resposta && resposta.detail) || {};
+    const fundo = String(detalhe.fundo || '').trim();
+    const capa = String(detalhe.capa || '').trim();
+    if (fundo || capa) {
+      const valor = { fundo, capa };
+      fundosHome.set(id, valor);
+      return valor;
+    }
+    return repetir();
+  }).catch(() => repetir());
+}
+
+function aplicarFundoDestaque(card, item) {
+  const poster = card && card.querySelector('.vod-poster');
+  if (!poster || !item || !item.id) return;
+  const id = item.id;
+  const aplicar = ({ fundo, capa }) => {
+    // Cadeia de imagens do destaque: backdrop horizontal -> capa (poster) ->
+    // logo da M3U. Alguma pode voltar fora do ar (502 e comum em cadastros
+    // velhos); a primeira que carregar vence, entao o cartao nunca fica vazio.
+    const opcoes = [fundo, capa, item.logo ? thumbImage(item.logo) : ''].filter(Boolean);
+    const colocar = (url) => {
+      let img = poster.querySelector('img');
+      if (!img) {
+        img = document.createElement('img');
+        img.alt = '';
+        img.decoding = 'async';
+        img.referrerPolicy = 'no-referrer';
+        img.loading = 'eager';
+        observarCapaVod(img, poster);
+        poster.appendChild(img);
+      }
+      if (img.getAttribute('src') !== url) img.src = url;
+    };
+    // Valida cada url com um Image() antes de usar: se o proprio <img> falhasse,
+    // o `error` removeria a imagem e o destaque ficaria sem nada.
+    const tentar = (indice) => {
+      if (indice >= opcoes.length) return; // nada carregou: segue o placeholder
+      const teste = new Image();
+      teste.referrerPolicy = 'no-referrer';
+      teste.onload = () => colocar(opcoes[indice]);
+      teste.onerror = () => tentar(indice + 1);
+      teste.src = opcoes[indice];
+    };
+    tentar(0);
+  };
+  const guardado = fundosHome.get(id);
+  if (guardado) { aplicar(guardado); return; }
+  // Sem checar `isConnected`: no caminho com cache o `aplicar` roda de forma
+  // sincrona, enquanto o cartao ainda esta no fragmento (ainda nao conectado).
+  // Aplicar a um cartao substituido depois e' inofensivo (ele sai de cena).
+  if (!fundosHomeEmAlta.has(id)) fundosHomeEmAlta.set(id, buscarFundoHome(id));
+  fundosHomeEmAlta.get(id).then((valor) => {
+    fundosHomeEmAlta.delete(id);
+    aplicar(valor);
+  });
 }
 
 /**
@@ -2918,9 +2974,17 @@ function faixaHome(titulo, itens, tipo, mostrarVerTudo = true) {
   for (const item of itens) {
     trilho.appendChild(buildVodCard(item, abrirDaHome));
   }
+  // O primeiro cartao da faixa e' o destaque: horizontal (16:9), com a capa
+  // horizontal (backdrop) que a API fornece. A largura e' so' CSS; a quantidade
+  // dos cartoes normais ja' desconta o espaco do destaque.
+  const destaque = trilho.firstElementChild;
+  if (destaque && itens.length) {
+    destaque.classList.add('vod-card--destaque');
+    aplicarFundoDestaque(destaque, itens[0]);
+  }
 
-  // Sem setas, sem barra de rolagem e sem degradê: a faixa mostra os 10
-  // cartoes de uma vez e eles cabem na largura (o tamanho vem do JS).
+  // Sem setas, sem barra de rolagem e sem degradê: a faixa mostra os cartoes
+  // que cabem na largura (a quantidade acompanha a tela; o tamanho vem do JS).
   secao.append(cabecalho, trilho);
   return secao;
 }
@@ -2981,39 +3045,70 @@ function tamanhoCartaoHome(quantas) {
   const alturaCartao = (disponivel
     - entre * Math.max(0, quantas - 1)
     - gasto) / Math.max(1, quantas);
-  // Os 10 cartoes tem de caber na largura da faixa: nao ha seta, barra nem
-  // degradê para revelar o que ficou fora. O limite de altura continua
-  // valendo para as faixas nao estourarem a tela.
+  // A largura ideal seria dividir a faixa pelos 10 cartoes, mas o cartao nao
+  // encolhe abaixo do minimo. Primeiro calculamos quantos cabem no piso; depois
+  // o cartao CRESCE para preencher a faixa com essa quantidade - o tamanho tambem
+  // se ajusta quando a quantidade reduz, em vez de sobrar espaco vazio. A altura
+  // disponivel continua sendo o teto: se a tela for baixa, a home rola em vez de
+  // encoler o cartao abaixo do piso.
   const larguraTrilho = (els.homeFaixas && els.homeFaixas.clientWidth) || window.innerWidth;
   const medida = els.homeFaixas && els.homeFaixas.querySelector('.home-faixa-trilho');
   const colGap = medida
     ? (Number.parseFloat(getComputedStyle(medida).columnGap) || 14)
     : 14;
-  // Sem arredondar para baixo: 10 cartoes inteiros deixavam ate' 9 px vazios
-  // a direita. Com a largura fracionaria os 11 espacos (10 cartoes + 9 gaps)
-  // ocupam o trilho inteiro, encostando na borda.
-  const porDez = (larguraTrilho - colGap * (HOME_FAIXA_ITENS - 1)) / HOME_FAIXA_ITENS;
+  // Sem arredondar para baixo: a largura fracionaria faz os cartoes + gaps
+  // ocuparem o trilho inteiro, encostando na borda.
+  const quantosNoPiso = Math.max(
+    1,
+    Math.floor((larguraTrilho + colGap) / (HOME_CARTAO_MIN + colGap)),
+  );
+  const quantos = Math.min(HOME_FAIXA_ITENS, quantosNoPiso);
+  const larguraLivre = (larguraTrilho - colGap * (quantos - 1)) / quantos;
   const alturaBaseada = Math.max(80, (alturaCartao * 2) / 3);
-  // Sem teto fixo: em janelas largas um limite de 170 px deixava um espaco
-  // vazio a direita. O cartao cresce ate' ocupar os 10 da faixa (porDez),
-  // respeitando apenas a altura disponivel para as faixas nao estourarem.
-  const largura = Math.max(72, Math.min(porDez, alturaBaseada));
+  const largura = Math.max(HOME_CARTAO_MIN, Math.min(larguraLivre, alturaBaseada));
   return `${largura.toFixed(2)}px`;
+}
+
+/**
+ * Ajusta a quantidade e o preenchimento das faixas da home.
+ *
+ * A quantidade acompanha a tela em vez de o cartao encolher: o primeiro cartao
+ * (destaque) e' mais largo e fica sempre visivel, e os cartoes normais seguintes
+ * sao escondidos a partir de quantos cabem depois dele. A largura do destaque
+ * entao ESTICA para ocupar a largura que sobra, de modo que a faixa fecha sem
+ * vazio a direita - mantendo a altura igual a dos cartoes normais (alinhados).
+ */
+function ajustarQuantidadeCartoesHome() {
+  if (!els.homeFaixas) return;
+  const trilhoMedida = els.homeFaixas.querySelector('.home-faixa-trilho');
+  if (!trilhoMedida) return;
+  const larguraTrilho = els.homeFaixas.clientWidth || window.innerWidth;
+  const colGap = Number.parseFloat(getComputedStyle(trilhoMedida).columnGap) || 14;
+  const larguraCartao = Number.parseFloat(
+    getComputedStyle(els.homeFaixas).getPropertyValue('--home-cartao'),
+  ) || HOME_CARTAO_MIN;
+  // Base do destaque (16:9 na altura do cartao normal): com ela contamos quantos
+  // cartoes normais cabem. Depois o destaque cresce ate' fechar a largura que
+  // sobra, entao destaque + normais preenchem o trilho inteiro.
+  const baseDestaque = larguraCartao * HOME_DESTAQUE_FATOR;
+  const normales = Math.max(0, Math.floor((larguraTrilho - baseDestaque) / (larguraCartao + colGap)));
+  const destaque = Math.max(baseDestaque, larguraTrilho - normales * (larguraCartao + colGap));
+  els.homeFaixas.style.setProperty('--home-destaque-largura', `${destaque.toFixed(2)}px`);
+  els.homeFaixas.style.setProperty('--home-destaque-altura', `${(larguraCartao * 1.5).toFixed(2)}px`);
+  for (const faixa of els.homeFaixas.querySelectorAll('.home-faixa')) {
+    const trilho = faixa.querySelector('.home-faixa-trilho');
+    if (!trilho) continue;
+    const cartoes = trilho.children;
+    for (let i = 0; i < cartoes.length; i += 1) {
+      cartoes[i].hidden = i === 0 ? false : i - 1 >= normales;
+    }
+  }
 }
 
 /** Desenha as faixas da tela inicial (com o que ja esta em cache). */
 function renderFaixasHome() {
   if (!els.homeFaixas) return;
   const fragment = document.createDocumentFragment();
-  // A faixa de retomada vem primeiro: e' o que o usuario mais provavelmente
-  // quer continuar vendo. "Ver tudo" abre a aba com mais itens em andamento
-  // (as duas abrem em "Continue Assistindo" quando ha progresso).
-  if (homeFaixas.continuar.length) {
-    // "Ver tudo" so' aparece com a faixa CHEIA: com poucos itens em
-    // andamento o botao levaria para uma aba com a mesma lista curta.
-    const continuarCheia = homeFaixas.continuar.length >= HOME_FAIXA_ITENS;
-    fragment.appendChild(faixaHome('Continue assistindo', homeFaixas.continuar, homeFaixas.continuarTipo, continuarCheia));
-  }
   if (homeFaixas.filmes.length) {
     fragment.appendChild(faixaHome('Filmes adicionados', homeFaixas.filmes, 'movie'));
   }
@@ -3056,6 +3151,8 @@ function ajustarTamanhoFaixasHome() {
     if (els.homeFaixas.style.getPropertyValue('--home-cartao') === largura) break;
     els.homeFaixas.style.setProperty('--home-cartao', largura);
   }
+  // Depois do tamanho: a quantidade de cartoes visiveis acompanha a tela.
+  ajustarQuantidadeCartoesHome();
 }
 
 /**
@@ -6569,9 +6666,11 @@ function agendarCoversVod(cartoes) {
   // Com o detalhes aberto a grade nao esta em cena: nao gasta conexoes do
   // provedor com capas enquanto a pagina de detalhes precisa da API.
   if (state.vodDetail.aberto) return;
+  // O destaque da home usa o backdrop da API (gestao propria): fica fora da
+  // fila de capas para nao ter a imagem sobrescrita pelo poster vertical.
   const lista = Array.isArray(cartoes)
     ? cartoes
-    : [...cartoes.querySelectorAll('.vod-card[data-type="series"], .vod-card[data-type="movie"]')];
+    : [...cartoes.querySelectorAll('.vod-card[data-type="series"]:not(.vod-card--destaque), .vod-card[data-type="movie"]:not(.vod-card--destaque)')];
   if (!lista.length) return;
   coversVodPendentes = coversVodPendentes.concat(lista);
   clearTimeout(coversVodTimer);
@@ -6614,9 +6713,11 @@ function cancelarCoversVod() {
  * @param {HTMLElement[]|HTMLElement} cartoes cartoes novos ou o container
  */
 async function applySeriesCovers(carteoes, tentativa = 0) {
+  // O destaque da home gerencia a propria imagem (backdrop da API): fica fora
+  // da resolucao de capas para nao ser sobrescrito pelo poster vertical.
   const cards = Array.isArray(carteoes)
     ? carteoes
-    : [...carteoes.querySelectorAll('.vod-card[data-type="series"], .vod-card[data-type="movie"]')];
+    : [...carteoes.querySelectorAll('.vod-card[data-type="series"]:not(.vod-card--destaque), .vod-card[data-type="movie"]:not(.vod-card--destaque)')];
   if (!cards.length) return;
   const ids = [];
   const vistos = new Set();
@@ -7264,24 +7365,81 @@ function setVdImg(img, src, alt = '') {
   img.src = src;
 }
 
-/** Estrelas com preenchimento parcial: nota 0-10 do provedor -> 5 estrelas. */
-function renderVdStars(nota) {
-  els.vdStars.textContent = '';
-  if (nota === null || nota === undefined) return;
+/**
+ * Estrelas da nota (visual): preenchimento parcial 0-10 -> 5 estrelas.
+ *
+ * Fica na linha de metadata (antes dos generos), so' como visual: o texto
+ * "Nota x/y" nao entra mais no detalhe, e o wrapper e' escondido de leitores
+ * de tela para nao reanunciar a nota que saiu da interface.
+ *
+ * @param {number} nota 0-10 do provedor
+ * @returns {HTMLSpanElement}
+ */
+function estrelasVd(nota) {
   const wrap = document.createElement('span');
   wrap.className = 'stars-wrap';
-  wrap.setAttribute('role', 'img');
-  wrap.setAttribute('aria-label', `Nota ${String(nota.toFixed(1)).replace('.', ',')} de 10`);
+  wrap.setAttribute('aria-hidden', 'true');
   const base = document.createElement('span');
   base.className = 'stars-base';
   base.textContent = '★★★★★';
   const fill = document.createElement('span');
   fill.className = 'stars-fill';
   fill.textContent = '★★★★★';
-  fill.style.width = `${Math.round(nota * 10)}%`; // 0-10 -> 0-100%
+  fill.style.width = `${Math.round(nota * 10)}%`;
   wrap.append(base, fill);
-  els.vdStars.appendChild(wrap);
+  return wrap;
 }
+
+/**
+ * Normaliza a classificacao indicativa que o provedor manda.
+ *
+ * O texto cru pode vir como "0+", "L", "Livre", "12+", "18"... O quadro usa o
+ * texto curto ("L", "12") e a cor da referencia de idade: L verde, 10 azul,
+ * 12 amarelo, 14 laranja, 16 vermelho, 18 bordô. O que nao cair nas faixas
+ * conocidas fica neutro. O "+" nao aparece no quadro: "12+" vira "12".
+ *
+ * @param {string} classificacao valor cru do provedor
+ * @returns {{ texto: string, classe: string }}
+ */
+function normalizarClassificacaoVd(classificacao) {
+  const bruto = String(classificacao || '').trim().toUpperCase();
+  if (!bruto) return { texto: '', classe: 'vd-idade-neutro' };
+  // "0+"/"0" e livre: o quadro mostra "L" (verde), nunca o zero.
+  if (bruto === 'L' || bruto.startsWith('L') || bruto.includes('LIVRE')
+    || bruto === '0+' || bruto === '0' || bruto === '00') {
+    return { texto: 'L', classe: 'vd-idade-l' };
+  }
+  const numero = Number((bruto.match(/\d+/) || [])[0]);
+  if (Number.isFinite(numero)) {
+    const texto = String(numero);
+    if (numero <= 10) return { texto, classe: 'vd-idade-10' };
+    if (numero === 12) return { texto, classe: 'vd-idade-12' };
+    if (numero === 14) return { texto, classe: 'vd-idade-14' };
+    if (numero === 16) return { texto, classe: 'vd-idade-16' };
+    if (numero >= 18) return { texto, classe: 'vd-idade-18' };
+    return { texto, classe: 'vd-idade-neutro' };
+  }
+  return { texto: bruto, classe: 'vd-idade-neutro' };
+}
+
+/**
+ * Quadro da classificacao indicativa: a idade do provedor dentro de um
+ * quadrado colorido (L verde, 10 azul, 12 amarelo...), no fim da linha de
+ * metadata. O texto tambem e' o rotulo acessivel; o `title` reforça a leitura.
+ *
+ * @param {string} classificacao valor cru do provedor ("12+", "0+", "L"...)
+ * @returns {HTMLSpanElement}
+ */
+function quadroClassificacaoVd(classificacao) {
+  const { texto, classe } = normalizarClassificacaoVd(classificacao);
+  const quadro = document.createElement('span');
+  quadro.className = `vd-kicker-classificacao ${classe}`;
+  quadro.textContent = texto;
+  quadro.title = `Classificação indicativa: ${texto}`;
+  return quadro;
+}
+
+
 
 /**
  * Entrada de "Continue Assistindo" do titulo aberto (ou null).
@@ -7331,14 +7489,22 @@ function renderVodDetail() {
   els.vdError.hidden = true;
   // "Continue Assistindo": com progresso guardado, o botao vira "continuar".
   const salvo = progressDoDetalhe(detalhe);
-  els.vdWatch.textContent = salvo
-    ? (salvo.epLabel ? `▶ Continuar · ${salvo.epLabel}` : `▶ Continuar de ${formatClock(salvo.position)}`)
-    : '▶ Assista agora';
+  // O triangulo e' um span proprio: o gap do botao (CSS) separa ele do rotulo
+  // sem espacos no texto (que o `white-space: nowrap` colaria de novo).
+  const iconeWatch = document.createElement('span');
+  iconeWatch.className = 'vd-watch-icone';
+  iconeWatch.setAttribute('aria-hidden', 'true');
+  iconeWatch.textContent = '▶';
+  const rotuloWatch = salvo
+    ? (salvo.epLabel ? ` Continuar · ${salvo.epLabel}` : ` Continuar de ${formatClock(salvo.position)}`)
+    : ' Assistir';
+  els.vdWatch.replaceChildren(iconeWatch, document.createTextNode(rotuloWatch));
   if (detalhe.carregando) {
     els.vdKicker.textContent = '';
     els.vdTitle.textContent = 'Carregando detalhes…';
     els.vdStars.textContent = '';
     els.vdDuration.textContent = '';
+    els.vdStars.parentElement.hidden = true;
     els.vdPlot.textContent = '';
     els.vdCast.textContent = '';
     els.vdWatch.disabled = true;
@@ -7358,24 +7524,29 @@ function renderVodDetail() {
 
   els.vdTitle.textContent = tituloExibido((dados && dados.titulo) || detalhe.canal.name);
 
-  // Linha de tipo: "Série · 2013 · Drama, Crime" (o que a API devolve).
+  // Linha de metadata, na ordem pedida: estrelas, generos, ano de lancamento,
+  // duracao e, por ultimo, a classificacao indicativa em quadro colorido. O
+  // tipo (Filme/Serie) nao entra: o titulo ja diz o que e. A duracao vem no
+  // formato curto ('1h 50m'), que o normalizeMovie/normalizeSeries ja devolve.
+  els.vdKicker.textContent = '';
+  if (dados && dados.nota > 0) els.vdKicker.appendChild(estrelasVd(dados.nota));
   const kicker = [];
-  if (dados) kicker.push(dados.tipo === 'series' ? 'Série' : 'Filme');
-  if (dados && dados.ano) kicker.push(dados.ano);
   if (dados && dados.generos && dados.generos.length) kicker.push(dados.generos.join(', '));
-  els.vdKicker.textContent = kicker.join(' · ');
-
-  renderVdStars(dados ? dados.nota : null);
-  const notas = [];
-  // Nota 0 e "sem nota" no provedor: nao vale a linha "Nota 0,0/10".
-  if (dados && dados.nota) {
-    notas.push(`Nota ${String(dados.nota.toFixed(1)).replace('.', ',')}/10`);
-  }
+  if (dados && dados.ano) kicker.push(dados.ano);
   if (dados && dados.duracao) {
-    notas.push(dados.tipo === 'series' ? `${dados.duracao} por episódio` : dados.duracao);
+    kicker.push(dados.tipo === 'series' ? `${dados.duracao} por episódio` : dados.duracao);
   }
-  if (dados && dados.classificacao) notas.push(dados.classificacao);
-  els.vdDuration.textContent = notas.join(' · ');
+  if (kicker.length) els.vdKicker.append(document.createTextNode(kicker.join(' · ')));
+  if (dados && dados.classificacao) {
+    els.vdKicker.appendChild(quadroClassificacaoVd(dados.classificacao));
+  }
+  els.vdKicker.hidden = !els.vdKicker.childNodes.length;
+
+  // A nota e a classificacao nao ocupam mais a linha propria: a classificacao
+  // entrou no fim da metadata (com icone). A linha antiga fica escondida.
+  els.vdDuration.textContent = '';
+  els.vdStars.textContent = '';
+  els.vdStars.parentElement.hidden = true;
 
   // A sinopse aparece uma vez so, no corpo (secao "Sinopse").
   const plot = (dados && dados.plot) || '';

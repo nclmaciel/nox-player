@@ -126,22 +126,38 @@ function dateBr(d) {
   return `${dia}/${mes}/${d.getUTCFullYear()}`;
 }
 
-/** "01:33:52" | segundos (number/str) | '' -> '01:33:52' | '1h 33min' | ''. */
+/**
+ * Duracao curta: "01:33:52" | segundos (number/str) -> '1h 34m' | '5m' | ''.
+ *
+ * O formato pedido pela tela de detalhes e' '1h 50m': horas com dois digitos
+ * de minuto e 'm' (sem 'min'). Sem hora, sai so' o minuto ('45m').
+ */
 export function formatDuration(raw) {
   if (!raw) return '';
   const text = String(raw).trim();
-  if (/^\d{1,2}:\d{2}(:\d{2})?$/.test(text)) return text;
-  const secs = Number(text);
+  let secs;
+  const relogio = text.match(/^(\d{1,2}):(\d{2})(?::(\d{2}))?$/);
+  if (relogio) {
+    secs = Number(relogio[1]) * 3600 + Number(relogio[2]) * 60 + (relogio[3] ? Number(relogio[3]) : 0);
+  } else {
+    secs = Number(text);
+  }
   if (!Number.isFinite(secs) || secs <= 0) return '';
-  const h = Math.floor(secs / 3600);
-  const m = Math.round((secs % 3600) / 60);
-  return h ? `${h}h ${String(m).padStart(2, '0')}min` : `${m} min`;
+  let h = Math.floor(secs / 3600);
+  let m = Math.round((secs % 3600) / 60);
+  // O arredondamento dos minutos pode empurrar 60 para cima (59m50s -> 60m):
+  // vira 1h a mais e zera o minuto, para nunca sair '1h 60m'.
+  if (m === 60) {
+    h += 1;
+    m = 0;
+  }
+  return h ? `${h}h ${String(m).padStart(2, '0')}m` : `${m}m`;
 }
 
-/** "45" | "45 min" (episode_run_time em minutos) -> '45 min' | ''. */
+/** "45" | "45 min" (episode_run_time em minutos) -> '45m' | ''. */
 export function formatMinutes(raw) {
   const n = Number(String(raw || '').replace(/[^\d]/g, ''));
-  return n > 0 ? `${n} min` : '';
+  return n > 0 ? `${n}m` : '';
 }
 
 /** Nome do episodio sem a marca SxxEyy ("Porchat S08E26" -> "Porchat"). */
