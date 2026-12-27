@@ -123,7 +123,7 @@ test('slicePool pagina do fim para o comeco quando reverse', async () => {
   assert.equal(page.total, 2);
   assert.deepEqual(page.items.map((c) => c.name), ['Breaking Bad S01E02']);
 
-  // O filtro de adulto continua valendo na ordem invertida.
+  // O filtro de categorias bloqueadas continua valendo na ordem invertida.
   const skip = new Set([pool[1]]);
   const comFiltro = slicePool(data.channels, pool, skip, 0, 10, true);
   assert.equal(comFiltro.total, 1);

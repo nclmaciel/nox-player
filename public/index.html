@@ -134,14 +134,16 @@
         <!-- As faixas com deslizamento horizontal (Continue assistindo,
              Filmes adicionados, Series adicionadas). Montadas pelo app.js. -->
         <div class="home-faixas" id="home-faixas"></div>
-        <!-- A validade da playlist fica no rodape da coluna (o que era o
-             rodape do launcher), centralizada. -->
-        <p class="home-conta" id="home-conta" role="status" hidden></p>
-        <!-- Versao do app, no canto inferior esquerdo: discreta, so para
-              saber de que build se trata ao reportar um problema. -->
-        <p class="home-versao" id="home-versao" hidden></p>
       </div>
     </main>
+    <!-- A validade da playlist e a versao do app moram FORA de #home (filhas
+         diretas de .app): dentro de #home, o transform da animacao de entrada
+         virava o bloco de referencia do position:fixed e a validade pulava de
+         lugar ao trocar de aba. Fora de #home ela e' sempre relativa ao
+         viewport (estavel). O CSS (body:has(#home[hidden])) esconde as duas
+         fora da tela inicial. -->
+    <p class="home-conta" id="home-conta" role="status" hidden></p>
+    <p class="home-versao" id="home-versao" hidden></p>
 
     <div id="main-ui" hidden>
       <main class="layout" id="main-layout">
@@ -379,22 +381,22 @@
 
             <div class="card">
               <button type="button" class="card-head card-toggle" aria-expanded="false" aria-controls="cfg-categorias">
-                <h3>Ocultar categorias</h3>
+                <h3>Gerenciar categorias</h3>
                 <svg class="card-chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6" /></svg>
               </button>
               <div class="card-body" id="cfg-categorias" hidden>
               <div class="cat-hide-list">
-                <button type="button" class="cat-hide-row" id="ocultar-live" aria-haspopup="dialog">
+                <button type="button" class="cat-hide-row" id="bloquear-live" aria-haspopup="dialog">
                   <span class="cat-hide-name">Canais</span>
-                  <span class="muted" id="ocultas-live">Nenhuma</span>
+                  <span class="muted" id="bloqueadas-live">Nenhuma bloqueada</span>
                 </button>
-                <button type="button" class="cat-hide-row" id="ocultar-movie" aria-haspopup="dialog">
+                <button type="button" class="cat-hide-row" id="bloquear-movie" aria-haspopup="dialog">
                   <span class="cat-hide-name">Filmes</span>
-                  <span class="muted" id="ocultas-movie">Nenhuma</span>
+                  <span class="muted" id="bloqueadas-movie">Nenhuma bloqueada</span>
                 </button>
-                <button type="button" class="cat-hide-row" id="ocultar-series" aria-haspopup="dialog">
+                <button type="button" class="cat-hide-row" id="bloquear-series" aria-haspopup="dialog">
                   <span class="cat-hide-name">Séries</span>
-                  <span class="muted" id="ocultas-series">Nenhuma</span>
+                  <span class="muted" id="bloqueadas-series">Nenhuma bloqueada</span>
                 </button>
               </div>
               </div>
@@ -488,11 +490,11 @@
   <!-- Avisos apenas para leitores de tela (sem aviso visual na tela). -->
   <div class="sr-only" id="live-status" role="status" aria-live="polite"></div>
 
-  <!-- Controle dos pais: o PIN que abre as categorias adultas. -->
+  <!-- Controle dos pais: o PIN que abre as categorias bloqueadas. -->
   <div class="modal" id="pin-modal" hidden>
     <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="pin-titulo">
-      <h3 id="pin-titulo">Conteúdo restrito</h3>
-      <p class="muted" id="pin-mensagem">Esta categoria tem conteúdo adulto. Digite o PIN para acessar.</p>
+      <h3 id="pin-titulo">Categoria bloqueada</h3>
+      <p class="muted" id="pin-mensagem">Digite o PIN do controle dos pais para abrir esta categoria.</p>
       <input id="pin-input" type="password" inputmode="numeric" maxlength="12"
              autocomplete="off" aria-label="PIN do controle dos pais" />
       <p class="pin-error" id="pin-error" hidden></p>
@@ -517,12 +519,12 @@
     </div>
   </div>
 
-  <!-- Ocultar categorias: a lista completa da aba, com o que ja esta oculto
-       marcado. Confirmar grava; cancelar descarta a selecao. -->
+  <!-- Gerenciar categorias: a lista completa da aba, com as bloqueadas
+       marcadas. Confirmar grava; cancelar descarta a selecao. -->
   <div class="modal" id="cats-modal" hidden>
     <div class="modal-card cats-card" role="dialog" aria-modal="true" aria-labelledby="cats-titulo">
-      <h3 id="cats-titulo">Ocultar categorias</h3>
-      <p class="muted" id="cats-desc">Marque as categorias que devem sumir do painel.</p>
+      <h3 id="cats-titulo">Gerenciar categorias</h3>
+      <p class="muted" id="cats-desc">Marque as categorias que devem ficar bloqueadas.</p>
       <div class="cats-list" id="cats-list"></div>
       <div class="btn-row cats-acoes">
         <button type="button" class="btn ghost" id="cats-all">Selecionar todos</button>

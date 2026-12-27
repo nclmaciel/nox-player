@@ -216,14 +216,15 @@ test('principal corrompido sem backup: fail-closed (nem 0000 abre o controle dos
     assert.equal(fs.readFileSync(configFile, 'utf8'), '{ isto nao e json');
     assert.equal(fs.existsSync(`${configFile}.bak`), false);
 
-    // Conteudo adulto continua trancado mesmo mandando o PIN padrao no header.
+    // Categoria bloqueada continua trancada mesmo mandando o PIN padrao no
+    // header: o config corrompido bloqueia qualquer PIN.
     const m3uPort = await portaLivre();
     m3uServer = http.createServer((_req, res) => {
       res.writeHead(200, { 'Content-Type': 'audio/x-mpegurl' });
       res.end([
         '#EXTM3U',
-        '#EXTINF:-1 group-title="Canais | Adultos +18",Canal Adulto',
-        'http://127.0.0.1:1/live/adulto.ts',
+        '#EXTINF:-1 group-title="Canais | Restritos",Canal Restrito',
+        'http://127.0.0.1:1/live/restrito.ts',
         '',
       ].join('\n'));
     });
@@ -232,16 +233,12 @@ test('principal corrompido sem backup: fail-closed (nem 0000 abre o controle dos
     const resumo = await (await fetch(`${srv.base}/api/playlist?url=${encodeURIComponent(playlistUrl)}`)).json();
     assert.equal(resumo.ok, true);
     assert.equal(resumo.parental.bloqueado, true);
-    let key = '';
-    for (const kind of ['live', 'movie', 'series']) {
-      for (const cat of resumo.categories[kind] || []) {
-        if (cat.locked) key = cat.key;
-      }
-    }
-    assert.ok(key, 'a categoria adulta deveria estar trancada no resumo');
-    const canais = await fetch(`${srv.base}/api/channels?group=${encodeURIComponent(key)}&type=live`, {
-      headers: { 'X-Parental-Pin': '0000' },
-    });
+    const key = (resumo.categories.live || [])[0]?.key;
+    assert.ok(key, 'a playlist deveria ter uma categoria de canais');
+    const canais = await fetch(
+      `${srv.base}/api/channels?group=${encodeURIComponent(key)}&type=live&blocked=${encodeURIComponent(key)}`,
+      { headers: { 'X-Parental-Pin': '0000' } },
+    );
     assert.equal(canais.status, 403);
     const canaisData = await canais.json();
     assert.equal(canaisData.requiresPin, true);

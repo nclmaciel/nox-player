@@ -361,7 +361,7 @@ export function channelsOfGroup(playlist, groupKey) {
  * Pagina a busca sobre os CARTOES de serie (representantes deduplicados), na
  * mesma varredura unica do searchPage (sem array intermediario).
  *
- * @param {Set<number>|null} skip indices bloqueados (filtro de adulto)
+ * @param {Set<number>|null} skip indices bloqueados (categorias bloqueadas)
  * @returns {{ total: number, items: object[] }}
  */
 export function seriesSearchPage(playlist, pool, query, offset = 0, limit = 200, skip = null) {
@@ -394,7 +394,7 @@ export function seriesSearchPage(playlist, pool, query, offset = 0, limit = 200,
  *
  * @param {object[]} channels canais da playlist
  * @param {number[]|null} pool indices ou null (todos)
- * @param {Set<number>|null} skip indices bloqueados (filtro de adulto)
+ * @param {Set<number>|null} skip indices bloqueados (categorias bloqueadas)
  * @param {boolean} [reverse] varre do fim para o comeco
  * @returns {{ total: number, items: object[] }}
  */
@@ -422,7 +422,7 @@ export function slicePool(channels, pool, skip, offset = 0, limit = 200, reverse
  * servidor alocava cientos de MB por tecla digitada. Agora conta e coleta
  * numa unica varredura, sem array intermediario.
  *
- * @param {Set<number>|null} skip indices bloqueados (filtro de adulto)
+ * @param {Set<number>|null} skip indices bloqueados (categorias bloqueadas)
  * @returns {{ total: number, items: object[] }}
  */
 export function searchPage(playlist, pool, query, offset = 0, limit = 200, skip = null) {

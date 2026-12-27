@@ -28,7 +28,14 @@ const http = require('node:http');
 const path = require('node:path');
 const fs = require('node:fs');
 const { spawn } = require('node:child_process');
-const { anexarLog, criarColetorLog, escolherPortaLivre } = require('./helpers.cjs');
+const {
+  APP_USER_MODEL_ID,
+  anexarLog,
+  criarColetorLog,
+  escolherPortaLivre,
+  caminhosAtalhosApp,
+  escolherAppUserModelId,
+} = require('./helpers.cjs');
 
 /**
  * Nome da pasta de dados do app: %APPDATA%\nox-player.
@@ -549,9 +556,12 @@ function ligarAutoUpdate() {
   });
 
   // Nao disputa banda com a playlist/EPG no boot: espera a interface estar de
-  // pe e so' ai' pergunta ao GitHub.
+  // pe e so' ai' pergunta ao GitHub. Usa `checkForUpdates` (e nao o
+  // `checkForUpdatesAndNotify`): este ultimo dispara o proprio aviso EMBUTIDO
+  // EM INGLES ("A new update is ready to install") quando o download termina,
+  // duplicando o aviso nativo em portugues do `update-downloaded` acima.
   setTimeout(() => {
-    autoUpdater.checkForUpdatesAndNotify().catch(() => { /* sem rede: ignora */ });
+    autoUpdater.checkForUpdates().catch(() => { /* sem rede: ignora */ });
   }, 8000);
 }
 
@@ -677,6 +687,33 @@ if (!app.requestSingleInstanceLock()) {
   app.setName("Nox Player");
 
   app.whenReady().then(async () => {
+    // Identidade da barra de tarefas/notificacoes no Windows: usa o mesmo
+    // AppUserModelID do atalho instalado. Se o usuario fixou o app e uma
+    // atualizacao manteve um atalho antigo (com outro ID), adotar o ID do
+    // atalho evita que o pin perca o vinculo com a janela/icone.
+    try {
+      let aumid = APP_USER_MODEL_ID;
+      if (process.platform === 'win32' && app.isPackaged) {
+        const caminhos = caminhosAtalhosApp({
+          appData: app.getPath('appData'),
+          userProfile: app.getPath('home'),
+          shortcutName: 'Nox Player',
+        });
+        const atalhos = [];
+        for (const chave of ['pinned', 'startMenu', 'desktop']) {
+          try {
+            if (fs.existsSync(caminhos[chave])) {
+              atalhos.push(shell.readShortcutLink(caminhos[chave]));
+            }
+          } catch { /* atalho ausente ou ilegivel: tenta o proximo */ }
+        }
+        aumid = escolherAppUserModelId(APP_USER_MODEL_ID, atalhos);
+      }
+      app.setAppUserModelId(aumid);
+    } catch {
+      app.setAppUserModelId(APP_USER_MODEL_ID);
+    }
+
     buildMenu();
     createTray();
     try {

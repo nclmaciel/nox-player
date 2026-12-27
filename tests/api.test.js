@@ -139,14 +139,14 @@ test('carrega a playlist de demonstracao', async () => {
   assert.equal(data.typeCounts.movie, 1);
 });
 
-test('a busca exclui categorias ocultas/bloqueadas antes de paginar', async () => {
+test('a busca exclui categorias bloqueadas antes de paginar', async () => {
   const url = `${BASE}/demo/demo.m3u`;
   await fetch(`${BASE}/api/playlist?url=${encodeURIComponent(url)}`);
 
   const semFiltro = await (await fetch(`${BASE}/api/channels?type=movie&q=Filme`)).json();
   assert.equal(semFiltro.total, 1);
 
-  // A chave e a mesma que o cliente guarda em `iptv:hiddenCategories`.
+  // A chave e a mesma que o cliente guarda em `iptv:blockedCategories`.
   const chave = 'movie:m3u:Demonstracao | VOD';
   const filtrado = await (await fetch(
     `${BASE}/api/channels?type=movie&q=Filme&exclude=${encodeURIComponent(chave)}`,

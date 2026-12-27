@@ -10,6 +10,7 @@
 
 const fs = require('node:fs');
 const net = require('node:net');
+const path = require('node:path');
 
 /** Tamanho maximo do server.log antes de rotacionar para server.log.1. */
 const MAX_LOG_BYTES = 5 * 1024 * 1024;
@@ -204,8 +205,66 @@ async function escolherPortaLivre(host, portaInicial = 4300, tentativas = 10) {
   throw new Error(`Nenhuma porta livre entre ${portaInicial} e ${ultima} em ${host}.`);
 }
 
+/** AppUserModelID configurado no electron-builder (`build.appId`). */
+const APP_USER_MODEL_ID = 'com.noxplayer.app';
+
+/**
+ * Caminhos dos atalhos do app no Windows.
+ *
+ * O atalho fixado na barra de tarefas fica na pasta "User Pinned\TaskBar";
+ * o do menu Iniciar e' o que o instalador NSIS cria/renomeia. Ler o AUMID
+ * desses atalhos antes de abrir a janela mantem a identidade da barra de
+ * tarefas igual a do atalho que o usuario fixou - inclusive quando uma
+ * atualizacao preserva um atalho antigo.
+ *
+ * @param {object} caminhos
+ * @param {string} caminhos.appData pasta %APPDATA% (Roaming)
+ * @param {string} caminhos.userProfile pasta do usuario (Desktop)
+ * @param {string} [caminhos.shortcutName] nome do atalho (padrao: Nox Player)
+ * @returns {{ pinned: string, startMenu: string, desktop: string }}
+ */
+function caminhosAtalhosApp({ appData, userProfile, shortcutName = 'Nox Player' }) {
+  const nome = `${shortcutName}.lnk`;
+  return {
+    pinned: path.join(
+      appData,
+      'Microsoft',
+      'Internet Explorer',
+      'Quick Launch',
+      'User Pinned',
+      'TaskBar',
+      nome,
+    ),
+    startMenu: path.join(appData, 'Microsoft', 'Windows', 'Start Menu', 'Programs', nome),
+    desktop: path.join(userProfile, 'Desktop', nome),
+  };
+}
+
+/**
+ * Escolhe o AppUserModelID do processo a partir dos atalhos instalados.
+ *
+ * Prioriza o atalho fixado na barra de tarefas (a identidade que o Windows
+ * usa para agrupar a janela e manter o pin), depois o atalho do menu Iniciar,
+ * depois o da area de trabalho. Sem nenhum atalho legivel, usa o appId
+ * configurado no instalador.
+ *
+ * @param {string} padrao AppUserModelID configurado (`APP_USER_MODEL_ID`)
+ * @param {Array<object|string>} [atalhos] detalhes de `shell.readShortcutLink`
+ * @returns {string}
+ */
+function escolherAppUserModelId(padrao, atalhos = []) {
+  for (const atalho of atalhos || []) {
+    const id = typeof atalho === 'string'
+      ? atalho.trim()
+      : String((atalho && atalho.appUserModelId) || '').trim();
+    if (id) return id;
+  }
+  return String(padrao || '').trim() || APP_USER_MODEL_ID;
+}
+
 module.exports = {
   MAX_LOG_BYTES,
+  APP_USER_MODEL_ID,
   redigirUrl,
   redigirLog,
   rotacionarLog,
@@ -213,4 +272,6 @@ module.exports = {
   criarColetorLog,
   portaLivre,
   escolherPortaLivre,
+  caminhosAtalhosApp,
+  escolherAppUserModelId,
 };

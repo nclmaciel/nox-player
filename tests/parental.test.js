@@ -1,8 +1,10 @@
 /**
- * Testes do controle dos pais (PIN das categorias adultas).
+ * Testes do controle dos pais (bloqueio de categorias por PIN).
  *
  * Sobe o servidor de verdade com um config.json proprio (o de verdade nao
- * pode ser mexido) e uma playlist de teste com uma categoria adulta.
+ * pode ser mexido) e uma playlist de teste. As categorias bloqueadas sao
+ * escolhidas no cliente; o servidor recebe as chaves em `blocked`/`exclude`
+ * e exige o PIN apenas para abrir a propria categoria bloqueada.
  *
  * Rodar: node --test tests/
  */
@@ -30,7 +32,7 @@ let M3U_PORT = 0;
 let PLAYLIST = '';
 let PLAYLIST_MULTI = '';
 
-// Playlist de teste: uma categoria normal e uma adulta (rotulo "Adultos").
+// Playlist de teste: uma categoria normal e uma restrita ("Adultos").
 const M3U = [
   '#EXTM3U',
   '#EXTINF:-1 group-title="Canais | News",Canal de Noticias',
@@ -42,7 +44,7 @@ const M3U = [
   '',
 ].join('\n');
 
-// Segunda playlist: DUAS categorias normais de filmes (mais uma adulta) e
+// Segunda playlist: DUAS categorias normais de filmes (mais uma restrita) e
 // duas linhas na mesma categoria normal. E' o cenario que revela o "limit"
 // padrao quebrado.
 const M3U_MULTI = [
@@ -53,7 +55,7 @@ const M3U_MULTI = [
   'https://cdn.example.com/movie/u/p/2002.mp4',
   '#EXTINF:-1 group-title="Filmes | Comedia",Filme Normal 3',
   'https://cdn.example.com/movie/u/p/2003.mp4',
-  '#EXTINF:-1 group-title="Filmes | Adultos",Filme Adulto',
+  '#EXTINF:-1 group-title="Filmes | Adultos",Filme Restrito',
   'https://cdn.example.com/movie/u/p/2004.mp4',
   '',
 ].join('\n');
@@ -128,74 +130,81 @@ async function carregarPlaylist() {
   return res.json();
 }
 
-/** A chave da categoria adulta do resumo. */
-async function chaveCategoriaAdulta() {
+/** A chave da categoria cujo rotulo contem `rotulo` no tipo dado. */
+async function chaveDaCategoria(rotulo, kind = 'live') {
   const data = await carregarPlaylist();
-  for (const kind of ['live', 'movie', 'series']) {
-    for (const cat of data.categories[kind] || []) {
-      if (cat.locked) return cat.key;
-    }
-  }
-  return '';
+  const cat = (data.categories[kind] || []).find((item) => item.label.includes(rotulo));
+  assert.ok(cat, `categoria "${rotulo}" nao encontrada`);
+  return cat.key;
 }
 
-test('a categoria adulta aparece trancada no resumo', async () => {
+test('o resumo traz todas as categorias, sem marca automatica de bloqueio', async () => {
   const data = await carregarPlaylist();
   assert.equal(data.ok, true);
   assert.equal(data.parental.required, true);
   assert.equal(data.parental.unlocked, false);
-  const adultas = [];
-  for (const kind of ['live', 'movie', 'series']) {
-    for (const cat of data.categories[kind] || []) {
-      if (cat.locked) adultas.push(cat.label);
-    }
+  const adulta = (data.categories.live || []).find((cat) => cat.label.includes('Adultos'));
+  const normal = (data.categories.live || []).find((cat) => cat.label.includes('News'));
+  assert.ok(adulta);
+  assert.ok(normal);
+  // O bloqueio e' escolha do usuario (guardada no navegador), nao do servidor.
+  for (const cat of [...(data.categories.live || []), ...(data.categories.movie || [])]) {
+    assert.equal('locked' in cat, false);
+    assert.equal('adult' in cat, false);
   }
-  assert.equal(adultas.length, 1);
-  assert.match(adultas[0], /Adultos/);
 });
 
-test('categoria adulta sem PIN responde 403 pedindo o PIN', async () => {
-  const key = await chaveCategoriaAdulta();
-  assert.ok(key);
-  const res = await fetch(`${BASE}/api/channels?group=${encodeURIComponent(key)}&type=live`);
+test('categoria bloqueada sem PIN responde 403 pedindo o PIN', async () => {
+  const key = await chaveDaCategoria('Adultos');
+  const res = await fetch(
+    `${BASE}/api/channels?group=${encodeURIComponent(key)}&type=live&blocked=${encodeURIComponent(key)}`,
+  );
   const data = await res.json();
   assert.equal(res.status, 403);
   assert.equal(data.requiresPin, true);
+});
+
+test('a mesma categoria sem a marca de bloqueio abre normalmente', async () => {
+  const key = await chaveDaCategoria('News');
+  const res = await fetch(`${BASE}/api/channels?group=${encodeURIComponent(key)}&type=live`);
+  const data = await res.json();
+  assert.equal(res.status, 200);
+  assert.equal(data.total, 1);
+  assert.equal(data.items[0].name, 'Canal de Noticias');
 });
 
 test('PIN errado continua trancado', async () => {
-  const key = await chaveCategoriaAdulta();
-  const res = await fetch(`${BASE}/api/channels?group=${encodeURIComponent(key)}&type=live`, {
-    headers: { 'X-Parental-Pin': '9999' },
-  });
+  const key = await chaveDaCategoria('Adultos');
+  const res = await fetch(
+    `${BASE}/api/channels?group=${encodeURIComponent(key)}&type=live&blocked=${encodeURIComponent(key)}`,
+    { headers: { 'X-Parental-Pin': '9999' } },
+  );
   const data = await res.json();
   assert.equal(res.status, 403);
   assert.equal(data.requiresPin, true);
 });
 
-test('com o PIN certo a categoria adulta abre', async () => {
-  const key = await chaveCategoriaAdulta();
-  const res = await fetch(`${BASE}/api/channels?group=${encodeURIComponent(key)}&type=live`, {
-    headers: { 'X-Parental-Pin': '0000' },
-  });
+test('com o PIN certo a categoria bloqueada abre', async () => {
+  const key = await chaveDaCategoria('Adultos');
+  const res = await fetch(
+    `${BASE}/api/channels?group=${encodeURIComponent(key)}&type=live&blocked=${encodeURIComponent(key)}`,
+    { headers: { 'X-Parental-Pin': '0000' } },
+  );
   const data = await res.json();
   assert.equal(res.status, 200);
   assert.equal(data.total, 1);
   assert.equal(data.items[0].name, 'Canal Adulto');
 });
 
-test('o item adulto vem marcado (a tela inicial nunca o mostra)', async () => {
-  const key = await chaveCategoriaAdulta();
-  const res = await fetch(`${BASE}/api/channels?group=${encodeURIComponent(key)}&type=live`, {
-    headers: { 'X-Parental-Pin': '0000' },
-  });
+test('os itens nao carregam marca automatica de adulto', async () => {
+  const key = await chaveDaCategoria('Adultos');
+  const res = await fetch(
+    `${BASE}/api/channels?group=${encodeURIComponent(key)}&type=live&blocked=${encodeURIComponent(key)}`,
+    { headers: { 'X-Parental-Pin': '0000' } },
+  );
   const data = await res.json();
-  // Com o PIN a categoria abre, mas o item continua marcado como adulto: a
-  // interface usa a marca para esconder o conteudo adulto onde ele nao deve
-  // aparecer (a tela inicial).
-  assert.equal(data.items[0].adult, true);
+  assert.equal('adult' in data.items[0], false);
 
-  // O item normal nao leva a marca (o payload nao pesa).
   const normais = await (await fetch(`${BASE}/api/channels?type=movie`)).json();
   assert.ok(normais.items.length > 0);
   for (const item of normais.items) {
@@ -203,42 +212,69 @@ test('o item adulto vem marcado (a tela inicial nunca o mostra)', async () => {
   }
 });
 
-test('o historico por id nunca devolve conteudo adulto, mesmo com PIN', async () => {
-  const key = await chaveCategoriaAdulta();
-  const lista = await (await fetch(`${BASE}/api/channels?group=${encodeURIComponent(key)}&type=live`, {
-    headers: { 'X-Parental-Pin': '0000' },
-  })).json();
-  const adulto = lista.items[0];
-  const normais = await (await fetch(`${BASE}/api/channels?type=live`)).json();
+test('exclude remove a categoria bloqueada da busca antes de paginar', async () => {
+  const key = await chaveDaCategoria('Adultos');
+  const semExcluir = await (await fetch(`${BASE}/api/channels?type=live&q=Canal`)).json();
+  assert.equal(semExcluir.total, 2);
+
+  const comExcluir = await (await fetch(
+    `${BASE}/api/channels?type=live&q=Canal&exclude=${encodeURIComponent(key)}`,
+  )).json();
+  assert.equal(comExcluir.total, 1);
+  assert.equal(comExcluir.items.length, 1);
+  assert.equal(comExcluir.items[0].name, 'Canal de Noticias');
+
+  // Excluir a categoria de CANAIS nao pode mexer na busca de filmes.
+  const filmes = await (await fetch(
+    `${BASE}/api/channels?type=movie&q=Filme&exclude=${encodeURIComponent(key)}`,
+  )).json();
+  assert.equal(filmes.total, 1);
+});
+
+test('historico por id esconde a categoria bloqueada mesmo com PIN', async () => {
+  const key = await chaveDaCategoria('Adultos');
+  const restritos = await (await fetch(
+    `${BASE}/api/channels?group=${encodeURIComponent(key)}&type=live&blocked=${encodeURIComponent(key)}`,
+    { headers: { 'X-Parental-Pin': '0000' } },
+  )).json();
+  const restrito = restritos.items[0];
+  const normais = await (await fetch(`${BASE}/api/channels?type=live&q=Noticias`)).json();
   const normal = normais.items[0];
 
   const res = await fetch(`${BASE}/api/channels/ids`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', 'X-Parental-Pin': '0000' },
-    body: JSON.stringify({ ids: [normal.id, adulto.id] }),
+    body: JSON.stringify({ ids: [normal.id, restrito.id], exclude: [key] }),
   });
   const data = await res.json();
   assert.equal(res.status, 200);
   assert.equal(data.items.length, 1);
   assert.equal(data.items[0].id, normal.id);
-  assert.deepEqual(data.excludedAdultIds, [adulto.id]);
+  assert.equal('excludedAdultIds' in data, false);
 });
 
-test('favoritos continuam aceitando conteudo adulto depois do PIN', async () => {
-  const key = await chaveCategoriaAdulta();
-  const lista = await (await fetch(`${BASE}/api/channels?group=${encodeURIComponent(key)}&type=live`, {
-    headers: { 'X-Parental-Pin': '0000' },
-  })).json();
-  const adulto = lista.items[0];
+test('favoritos tambem respeitam exclude', async () => {
+  const key = await chaveDaCategoria('Adultos');
+  const lista = await (await fetch(
+    `${BASE}/api/channels?group=${encodeURIComponent(key)}&type=live&blocked=${encodeURIComponent(key)}`,
+    { headers: { 'X-Parental-Pin': '0000' } },
+  )).json();
+  const restrito = lista.items[0];
 
-  const res = await fetch(`${BASE}/api/channels/favorites`, {
+  const bloqueado = await (await fetch(`${BASE}/api/channels/favorites`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', 'X-Parental-Pin': '0000' },
-    body: JSON.stringify({ ids: [adulto.id] }),
-  });
-  const data = await res.json();
-  assert.equal(data.items.length, 1);
-  assert.equal(data.items[0].adult, true);
+    body: JSON.stringify({ ids: [restrito.id], exclude: [key] }),
+  })).json();
+  assert.deepEqual(bloqueado.items, []);
+
+  const liberado = await (await fetch(`${BASE}/api/channels/favorites`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ ids: [restrito.id] }),
+  })).json();
+  assert.equal(liberado.items.length, 1);
+  assert.equal('adult' in liberado.items[0], false);
 });
 
 test('/api/parental/check confere o PIN', async () => {
@@ -276,12 +312,13 @@ test('trocar o PIN exige o atual, grava no config e libera o novo', async () => 
   assert.equal(data.padrao, false);
 
   // O PIN novo vale (e o antigo nao).
-  const key = await chaveCategoriaAdulta();
-  const comNovo = await fetch(`${BASE}/api/channels?group=${encodeURIComponent(key)}&type=live`, {
+  const key = await chaveDaCategoria('Adultos');
+  const query = `group=${encodeURIComponent(key)}&type=live&blocked=${encodeURIComponent(key)}`;
+  const comNovo = await fetch(`${BASE}/api/channels?${query}`, {
     headers: { 'X-Parental-Pin': '1234' },
   });
   assert.equal(comNovo.status, 200);
-  const comAntigo = await fetch(`${BASE}/api/channels?group=${encodeURIComponent(key)}&type=live`, {
+  const comAntigo = await fetch(`${BASE}/api/channels?${query}`, {
     headers: { 'X-Parental-Pin': '0000' },
   });
   assert.equal(comAntigo.status, 403);

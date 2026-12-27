@@ -98,19 +98,19 @@ function recentKey(scope) {
 }
 
 /**
- * Chave das categorias ocultas pela pagina de Configuracoes.
+ * Chave das categorias bloqueadas pela pagina de Configuracoes.
  *
  * As categorias sao do provedor (as chaves "live:12", "movie:44"... so fazem
  * sentido na playlist que as gerou): a preferencia acompanha a playlist, como
  * favoritos e historico.
  */
-function hiddenCategoriesKey(scope) {
-  return `iptv:hiddenCategories:${scope}`;
+function blockedCategoriesKey(scope) {
+  return `iptv:blockedCategories:${scope}`;
 }
 
 /**
  * Apaga do navegador tudo o que pertence a uma playlist removida: favoritos,
- * progresso, historicos, categorias ocultas, marca de recarga diaria e o
+ * progresso, historicos, categorias bloqueadas, marca de recarga diaria e o
  * ultimo canal assistido. O cache do servidor e' limpo a parte (por URL).
  */
 function limparCacheLocalPlaylist(url) {
@@ -120,7 +120,9 @@ function limparCacheLocalPlaylist(url) {
     progressKey(scope),
     watchedKey(scope),
     recentKey(scope),
-    hiddenCategoriesKey(scope),
+    blockedCategoriesKey(scope),
+    // Lista antiga de "ocultar categorias": nao vale mais.
+    `iptv:hiddenCategories:${scope}`,
   ]) removeStored(chave);
 
   const mapa = readStored(STORE.playlistAtualizada, null);
@@ -260,15 +262,15 @@ const els = {
   limparCanais: $('#limpar-canais'),
   limparFilmes: $('#limpar-filmes'),
   limparSeries: $('#limpar-series'),
-  // categorias ocultas (configuracoes)
-  ocultarLive: $('#ocultar-live'),
-  ocultarMovie: $('#ocultar-movie'),
-  ocultarSeries: $('#ocultar-series'),
-  ocultasLive: $('#ocultas-live'),
-  ocultasMovie: $('#ocultas-movie'),
-  ocultasSeries: $('#ocultas-series'),
+  // categorias bloqueadas (configuracoes)
+  bloquearLive: $('#bloquear-live'),
+  bloquearMovie: $('#bloquear-movie'),
+  bloquearSeries: $('#bloquear-series'),
+  bloqueadasLive: $('#bloqueadas-live'),
+  bloqueadasMovie: $('#bloqueadas-movie'),
+  bloqueadasSeries: $('#bloqueadas-series'),
   ordemCanais: $('#ordem-canais'),
-  // dialogo "Ocultar categorias"
+  // dialogo "Gerenciar categorias"
   catsModal: $('#cats-modal'),
   catsTitulo: $('#cats-titulo'),
   catsDesc: $('#cats-desc'),
@@ -276,7 +278,7 @@ const els = {
   catsAll: $('#cats-all'),
   catsConfirm: $('#cats-confirm'),
   catsCancel: $('#cats-cancel'),
-  // controle dos pais (PIN das categorias adultas)
+  // controle dos pais (PIN das categorias bloqueadas)
   parentalForm: $('#parental-form'),
   parentalInfo: $('#parental-info'),
   pinAtual: $('#pin-atual'),
@@ -299,6 +301,7 @@ const els = {
   // pagina de busca (canais, filmes e series: o campo de busca e' o da barra
   // do topo)
   searchPage: $('#page-search'),
+  searchBody: $('#vod-results'),
   vodHint: $('#vod-hint'),
   vodEmpty: $('#vod-empty'),
   vodLoading: $('#vod-loading'),
@@ -377,10 +380,12 @@ const state = {
   // Historico de titulos assistidos (inclui os terminados): base das
   // recomendacoes da tela inicial.
   watched: readWatched(watchedScope),
-  // IDs confirmados pelo servidor como seguros para os historicos. O PIN
-  // libera o catalogo adulto, mas nunca transforma um item adulto em
-  // historico: por isso a validacao usa uma regra diferente da do catalogo.
+  // IDs confirmados pelo servidor como seguros para os historicos: o
+  // conteudo de categorias bloqueadas nao aparece neles.
   historySafe: { recent: new Set(), progress: new Set() },
+  // Categoria bloqueada aberta com o PIN (ou null). Ao sair dela a chave e'
+  // apagada e o PIN volta a ser exigido.
+  categoriaDesbloqueada: null,
   continueOnly: false,
   vodDetail: { aberto: false, id: '', canal: null, dados: null, carregando: false, erro: '', temporada: '', daBusca: false },
   // Item que originou o playback de VOD (o cartao do catalogo): o "voltar"
@@ -449,7 +454,7 @@ function removeStored(key) {
 }
 
 /**
- * Categorias ocultas nas Configuracoes, por biblioteca.
+ * Categorias bloqueadas nas Configuracoes, por biblioteca.
  *
  * O storage guarda `{ live: [chaves], movie: [...], series: [...] }` no
  * escopo da playlist atual. Chaves de categorias que nao existem mais sao
@@ -457,8 +462,8 @@ function removeStored(key) {
  *
  * @returns {{live: string[], movie: string[], series: string[]}}
  */
-function readHiddenCategories() {
-  const raw = readStored(hiddenCategoriesKey(favoritesScope), {});
+function readBlockedCategories() {
+  const raw = readStored(blockedCategoriesKey(favoritesScope), {});
   const out = { live: [], movie: [], series: [] };
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return out;
   for (const kind of Object.keys(KINDS)) {
@@ -468,11 +473,11 @@ function readHiddenCategories() {
 }
 
 /**
- * Grava as categorias ocultas da playlist atual.
+ * Grava as categorias bloqueadas da playlist atual.
  *
- * @param {{live: string[], movie: string[], series: string[]}} mapa chaves ocultas por tipo
+ * @param {{live: string[], movie: string[], series: string[]}} mapa chaves bloqueadas por tipo
  */
-function writeHiddenCategories(mapa) {
+function writeBlockedCategories(mapa) {
   const out = { live: [], movie: [], series: [] };
   for (const kind of Object.keys(KINDS)) {
     const chaves = Array.isArray(mapa[kind]) ? mapa[kind].map(String) : [];
@@ -481,7 +486,31 @@ function writeHiddenCategories(mapa) {
     const validas = new Set((state.categories[kind] || []).map((cat) => cat.key));
     out[kind] = chaves.filter((chave) => validas.has(chave));
   }
-  writeStored(hiddenCategoriesKey(favoritesScope), out);
+  writeStored(blockedCategoriesKey(favoritesScope), out);
+}
+
+/**
+ * A categoria pede o PIN do controle dos pais?
+ *
+ * @param {string} kind biblioteca (live, movie, series)
+ * @param {string} key chave da categoria
+ * @returns {boolean}
+ */
+function categoriaBloqueada(kind, key) {
+  if (!key) return false;
+  return (readBlockedCategories()[kind] || []).includes(key);
+}
+
+/** Todas as chaves bloqueadas de todas as bibliotecas (favoritos/historicos). */
+function chavesBloqueadasTodas() {
+  const mapa = readBlockedCategories();
+  return Object.keys(KINDS).flatMap((kind) => mapa[kind] || []);
+}
+
+/** Guarda no servidor que nenhuma categoria bloqueada esta liberada. */
+function trancarCategoriaBloqueada() {
+  state.categoriaDesbloqueada = null;
+  api.setParentalPin('');
 }
 
 /** Ordem escolhida para as categorias da aba Canais. */
@@ -491,17 +520,17 @@ function channelSortOrder() {
 }
 
 /**
- * Categorias visiveis de uma biblioteca: as do provedor menos as ocultas.
+ * Categorias de uma biblioteca na ordem exibida no painel.
  *
- * Na aba Canais a lista segue a classificacao escolhida (padrao do provedor,
- * A-Z ou Z-A); nas outras abas a ordem e' sempre a do provedor.
+ * Todas continuam visiveis: as bloqueadas aparecem com cadeado. Na aba
+ * Canais a lista segue a classificacao escolhida (padrao do provedor, A-Z
+ * ou Z-A); nas outras abas a ordem e' sempre a do provedor.
  *
  * @param {string} [kind] biblioteca (live, movie, series)
- * @returns {object[]} categorias que devem aparecer no painel
+ * @returns {object[]} categorias na ordem do painel
  */
 function visibleCategories(kind = state.kind) {
-  const ocultas = new Set(readHiddenCategories()[kind] || []);
-  const lista = (state.categories[kind] || []).filter((cat) => !ocultas.has(cat.key));
+  const lista = [...(state.categories[kind] || [])];
   if (kind !== 'live') return lista;
   const ordem = channelSortOrder();
   if (ordem === 'padrao') return lista;
@@ -594,14 +623,14 @@ async function refreshFavoriteKinds() {
   let resposta = null;
   if (ids.length) {
     try {
-      resposta = await api.favorites(ids);
+      resposta = await api.favorites(ids, chavesBloqueadasTodas());
     } catch { /* sem playlist no servidor: mantem o mapa anterior */ }
   }
   if (escopo !== favoritesScope) return;
   // Troca o mapa so no fim: limpar antes zerava o badge "Favoritos" durante
-  // a rede (piscada de 0 a cada abertura). Os ids que nao vieram (adultos
-  // sem PIN, itens que sairam da playlist) simplesmente nao sao contados,
-  // porque a contagem passa por state.favorites.
+  // a rede (piscada de 0 a cada abertura). Os ids que nao vieram (de
+  // categorias bloqueadas, itens que sairam da playlist) simplesmente nao
+  // sao contados, porque a contagem passa por state.favorites.
   if (!resposta) {
     if (!ids.length) state.favoriteKinds = new Map();
   } else {
@@ -621,7 +650,7 @@ async function refreshFavoriteKinds() {
 async function favoritosDoKind(kind) {
   const ids = [...state.favorites];
   if (!ids.length) return [];
-  const response = await api.favorites(ids);
+  const response = await api.favorites(ids, chavesBloqueadasTodas());
   return (response.items || []).filter((item) => item.type === kind);
 }
 
@@ -711,13 +740,13 @@ function applyWatchedScope(url) {
  * Guarda um titulo assistido (inclusive quando termina) e o move para o topo.
  *
  * Um titulo repetido nao duplica: a entrada antiga (de qualquer versao, com
- * ou sem acento/tag) e' trocada pela nova. Conteudo adulto nunca entra.
+ * ou sem acento/tag) e' trocada pela nova.
  *
  * @param {object} entry registro de progresso (ou com id/name/type)
  * @returns {boolean} true quando o historico mudou
  */
 function recordWatched(entry) {
-  if (!entry || entry.adult) return false;
+  if (!entry) return false;
   const type = entry.type === 'series' ? 'series' : entry.type === 'movie' ? 'movie' : '';
   const id = String(entry.id || '');
   const name = String(entry.name || '');
@@ -811,20 +840,19 @@ function applyRecentScope(url) {
 }
 
 /**
- * Valida os ids guardados nos historicos contra a classificacao do servidor.
+ * Valida os ids guardados nos historicos contra o servidor.
  *
- * O catalogo adulto pode ser aberto com o PIN, mas historico e' outra coisa:
- * "Visto Recentemente" e "Continue Assistindo" nunca mostram conteudo adulto.
- * A rota /api/channels/ids segue essa regra mesmo com o PIN informado e
- * devolve `excludedAdultIds` para a interface apagar uma entrada adulta que
- * tenha ficado no storage de uma versao anterior.
+ * "Visto Recentemente" e "Continue Assistindo" escondem o conteudo das
+ * categorias bloqueadas: o servidor recebe as chaves e so devolve os itens
+ * que nao pertencem a nenhuma delas.
  *
  * Se a validacao nao consegue acontecer, os historicos ficam fechados (nada
- * e mostrado): e' melhor esconder um item normal do que revelar um adulto.
+ * e mostrado): e' melhor esconder um item normal do que revelar um bloqueado.
  *
  * Resultado em cache por 30s por playlist: revalidar em toda navegacao
- * gerava uma chamada extra por aba/aba historica sem ganho de seguranca
- * relevante (os ids novos entram validados por add direto).
+ * gerava uma chamada extra por aba/aba historica sem ganho relevante (os ids
+ * novos entram validados por add direto). As Configuracoes limpam o cache ao
+ * mudar a lista de categorias bloqueadas.
  *
  * @returns {Promise<object|null>} os itens seguros devolvidos pelo servidor
  */
@@ -835,9 +863,7 @@ const HISTORICO_CACHE_MS = 30 * 1000;
 function marcarHistoricoSeguro(response) {
   state.historySafe.recent.clear();
   state.historySafe.progress.clear();
-  const safeIds = new Set((response.items || [])
-    .filter((item) => !item.adult)
-    .map((item) => String(item.id)));
+  const safeIds = new Set((response.items || []).map((item) => String(item.id)));
   for (const id of state.recent) {
     if (safeIds.has(id)) state.historySafe.recent.add(id);
   }
@@ -866,7 +892,7 @@ async function validarHistorico() {
     state.historySafe.progress.clear();
     refreshRecentCount();
     refreshContinueCount();
-    const resposta = { ok: true, total: 0, items: [], excludedAdultIds: [] };
+    const resposta = { ok: true, total: 0, items: [] };
     historicoCache = { escopo, em: agora, resposta };
     return resposta;
   }
@@ -874,7 +900,7 @@ async function validarHistorico() {
   // Sem limpar os conjuntos antes da resposta: enquanto a rede responde os
   // contadores continuam mostrando o ultimo estado confirmado em vez de
   // piscar 0. O resultado so e' aplicado se a playlist nao mudou no meio.
-  const response = await api.channelsByIds(ids).catch(() => null);
+  const response = await api.channelsByIds(ids, chavesBloqueadasTodas()).catch(() => null);
   if (escopo !== favoritesScope) return null;
   if (!response) {
     refreshRecentCount();
@@ -883,36 +909,8 @@ async function validarHistorico() {
   }
 
   marcarHistoricoSeguro(response);
-
-  // Entradas adultas de uma versao anterior saem do storage local. O id sozinho
-  // nao expoe conteudo: ele ja estava no navegador e so e usado para a limpeza.
-  const blocked = new Set((response.excludedAdultIds || []).map((id) => String(id)));
-  let mudou = false;
-  if (blocked.size) {
-    const recentes = state.recent.filter((id) => !blocked.has(id));
-    if (recentes.length !== state.recent.length) {
-      state.recent = recentes;
-      writeStored(recentKey(recentScope), state.recent);
-      mudou = true;
-    }
-    const progresso = state.progress.filter((item) => !blocked.has(item.id));
-    if (progresso.length !== state.progress.length) {
-      state.progress = progresso;
-      saveProgress();
-      mudou = true;
-    }
-    for (const id of blocked) {
-      state.historySafe.recent.delete(id);
-      state.historySafe.progress.delete(id);
-    }
-  }
-
   refreshRecentCount();
   refreshContinueCount();
-  if (mudou) {
-    // Os contadores do painel e as faixas da tela inicial mudaram.
-    renderGroups();
-  }
   historicoCache = { escopo, em: agora, resposta: response };
   return response;
 }
@@ -928,18 +926,6 @@ async function validarHistorico() {
 function recordRecent(channel) {
   if (!channel || channel.type !== 'live' || !channel.id) return;
   const id = String(channel.id);
-  if (channel.adult) {
-    // Conteudo adulto nunca entra no historico, mesmo depois do PIN. Se o id
-    // veio de uma versao anterior, ele tambem sai do storage.
-    const ids = state.recent.filter((item) => item !== id);
-    if (ids.length !== state.recent.length) {
-      state.recent = ids;
-      writeStored(recentKey(recentScope), state.recent);
-    }
-    state.historySafe.recent.delete(id);
-    refreshRecentCount();
-    return;
-  }
   const ids = state.recent.filter((item) => item !== id);
   ids.unshift(id);
   state.recent = ids.slice(0, RECENT_MAX);
@@ -980,22 +966,6 @@ function rememberProgress(entry) {
   if (!entry) return;
   const indice = state.progress.findIndex((item) => mesmoTitulo(item, entry));
   const anterior = indice >= 0 ? state.progress[indice] : null;
-  if (entry.adult) {
-    // O PIN abre o catalogo adulto, mas o titulo nunca entra em "Continue
-    // Assistindo". Um registro antigo do mesmo titulo tambem e apagado.
-    if (indice >= 0) state.progress.splice(indice, 1);
-    state.historySafe.progress.delete(entry.id);
-    if (anterior) state.historySafe.progress.delete(anterior.id);
-    saveProgress();
-    refreshContinueCount();
-    refreshContinueList();
-    homeFaixas.prontas = false;
-    if (els.home && !els.home.hidden) {
-      refrescarFaixasHome();
-      carregarFaixasHome().catch(() => {});
-    }
-    return;
-  }
   const mesclado = mergeProgressEntry(anterior, entry);
   const repintar = !anterior || anterior.url !== mesclado.url;
   if (indice >= 0) state.progress.splice(indice, 1);
@@ -1091,7 +1061,6 @@ function progressEntryFor(channel, position, duration) {
     epLabel: String(channel.epLabel || ''),
     epTemporada: String(channel.epTemporada || ''),
     epNum: Number(channel.epNum) || 0,
-    adult: Boolean(channel.adult),
     position: Math.max(0, Math.round(Number(position) || 0)),
     duration: Math.max(0, Math.round(Number(duration) || 0)),
     updatedAt: Date.now(),
@@ -1111,9 +1080,6 @@ function progressEntryFor(channel, position, duration) {
 function bindProgressEvents(video, channel) {
   if (!video || !channel || !channel.url) return;
   if (channel.type !== 'movie' && channel.type !== 'series') return;
-  // O catalogo adulto pode ser assistido depois do PIN, mas ele nao vira
-  // historico: nenhum ponto de progresso e gravado para esse conteudo.
-  if (channel.adult) return;
 
   // Ultima posicao conhecida: o evento "pause" pode chegar depois do reset do
   // elemento (currentTime ja zerado), entao o valor vem daqui.
@@ -1690,8 +1656,6 @@ function normalizeCategories(data) {
         count: Number(cat.count) || 0,
         depth: Number(cat.depth) || 0,
         source: cat.source || 'playlist',
-        // Categoria adulta: trancada ate o PIN do controle dos pais.
-        locked: cat.locked === true,
       }))
       .filter((cat) => cat.key);
     if (out[kind].length) continue;
@@ -1706,7 +1670,6 @@ function normalizeCategories(data) {
         count: group.types[kind],
         depth: 0,
         source: 'playlist',
-        locked: group.locked === true,
       }))
       .filter((cat) => cat.key);
   }
@@ -1810,13 +1773,12 @@ async function loadPlaylist(url, refresh = false) {
     applyWatchedScope(url);
     // E para o historico de canais vistos ("Visto Recentemente").
     applyRecentScope(url);
-    // O servidor confirma quais ids podem aparecer nos historicos. Conteudo
-    // adulto nunca entra neles, mesmo com o PIN do controle dos pais ativo.
+    // O servidor confirma quais ids podem aparecer nos historicos: o
+    // conteudo de categorias bloqueadas fica de fora.
     await validarHistorico();
 
     // Conserva o contexto do usuario (aba de biblioteca, favoritos, busca):
-    // so recua a categoria quando ela nao existe na aba ativa (ou quando foi
-    // ocultada nas Configuracoes).
+    // so recua a categoria quando ela nao existe na aba ativa.
     if (!KINDS[state.kind]) {
       state.kind = 'live';
       syncKindTabs();
@@ -1884,14 +1846,14 @@ async function restoreLastChannel() {
   const lastId = readStored(STORE.lastChannel, null);
   if (!lastId) return;
   try {
-    const data = await api.channels({ id: lastId });
+    // Conteudo de categorias bloqueadas fica oculto: o ultimo canal delas
+    // nao e' restaurado enquanto a categoria estiver bloqueada.
+    const data = await api.channels({
+      id: lastId,
+      exclude: chavesBloqueadasTodas().join(','),
+    });
     if (data.items && data.items.length) {
       const channel = data.items[0];
-      // Um id adulto legado nao e restaurado, mesmo com o PIN informado.
-      if (channel.adult) {
-        removeStored(STORE.lastChannel);
-        return;
-      }
       // Garante que o contexto (aba + categorias) corresponda ao item.
       if (KINDS[channel.type]) {
         state.kind = channel.type;
@@ -1914,6 +1876,7 @@ async function restoreLastChannel() {
 
 /** Ao trocar de playlist por acao explicita, zera o contexto da lista. */
 function beginFreshLoad() {
+  trancarCategoriaBloqueada();
   state.kind = 'live';
   state.group = null;
   state.favoritesOnly = false;
@@ -2178,6 +2141,7 @@ function estadoInicialDaAba(kind = state.kind) {
  */
 function abrirAba(kind) {
   if (state.kind !== kind) return;
+  trancarCategoriaBloqueada();
   const abertura = estadoInicialDaAba(kind);
   state.group = abertura.group;
   state.favoritesOnly = false;
@@ -2203,6 +2167,8 @@ function abrirAba(kind) {
  */
 function setKind(kind) {
   if (!KINDS[kind]) return;
+  // Trocar de aba sai da categoria bloqueada que porventura estava aberta.
+  trancarCategoriaBloqueada();
   // Entrar na aba Canais e intencao de assistir: o canal comeca a tocar.
   if (kind === 'live') liveAutoplayPending = true;
   if (state.kind === kind) {
@@ -2440,6 +2406,7 @@ function watchVodColumns() {
   // horizontal (uma linha so, com barra de deslizamento).
   // A previa dos canais, ao contrario, se ajusta a largura da janela.
   reajustarPrevia();
+  ajustarGradeBusca();
 }
 
 // Observadores guardos no modulo: sem esta referencia, ninguem pode chamar
@@ -2529,8 +2496,14 @@ const ORDEM_DAS_TELAS = { home: 0, main: 1, settings: 2 };
  *  'esquerda' (voltando); '' quando a tela nao mudou. */
 function direcaoDaTroca(de, para) {
   if (!de || de === para) return '';
-  if (para === 'search') return 'direita';
-  if (de === 'search') return 'esquerda';
+  // A busca desliza NO SENTIDO CONTRARIO ao resto da navegacao (pedido do
+  // usuario): entrar nela desliza para a DIREITA - o conteudo se move para a
+  // direita, ou seja, entra pela esquerda (`.tela-entra-esquerda`, que vem de
+  // translateX(-26px) e assenta em 0). Sair dela (para a inicial) desliza para
+  // a ESQUERDA - o conteudo se move para a esquerda, entrando pela direita
+  // (`.tela-entra-direita`).
+  if (para === 'search') return 'esquerda';
+  if (de === 'search') return 'direita';
   return (ORDEM_DAS_TELAS[para] ?? 0) >= (ORDEM_DAS_TELAS[de] ?? 0) ? 'direita' : 'esquerda';
 }
 
@@ -2557,6 +2530,16 @@ function showView(view) {
   const atHome = view === 'home';
   const atSettings = view === 'settings';
   const atSearch = view === 'search';
+  // Sair da biblioteca (e, principalmente, de uma categoria bloqueada
+  // desbloqueada) tranca tudo de novo: o PIN nao acompanha a navegacao.
+  if (view !== 'main') {
+    const estavaBloqueada = Boolean(state.categoriaDesbloqueada);
+    trancarCategoriaBloqueada();
+    if (estavaBloqueada) {
+      els.channels.innerHTML = '';
+      els.catalog.innerHTML = '';
+    }
+  }
   const wasSearch = !els.searchPage.hidden;
   els.home.hidden = !atHome;
   els.mainUi.hidden = atHome || atSearch;
@@ -2621,6 +2604,23 @@ function showView(view) {
   // Depois de todas as telas ajustadas: a que entrou desliza na direcao da
   // topbar (da direita quando avanca na navegacao, da esquerda quando volta).
   animarTrocaDeTela(direcaoDaTroca(viewAnterior, view));
+  // Voltando para a biblioteca numa categoria bloqueada, o PIN e' exigido de
+  // novo; e se as categorias bloqueadas mudaram, a lista e' refeita. O
+  // microtask deixa os chamadores que trocam a categoria/aba logo depois de
+  // showView('main') definirem o estado antes de recarregar.
+  if (view === 'main' && viewAnterior !== 'main') {
+    queueMicrotask(() => {
+      if (currentView() !== 'main') return;
+      if (state.loading) return;
+      const bloqueada = categoriaBloqueada(state.kind, state.group);
+      const precisa = recarregarBiblioteca || (bloqueada && state.categoriaDesbloqueada !== state.group);
+      if (!precisa) return;
+      recarregarBiblioteca = false;
+      els.channels.innerHTML = '';
+      els.catalog.innerHTML = '';
+      loadChannels({ reset: true });
+    });
+  }
 }
 
 function currentView() {
@@ -2728,6 +2728,9 @@ const fundosHomeEmAlta = new Map();
 /** Numero usado para dar um id unico ao trilho de cada faixa. */
 let homeFaixaNumero = 0;
 
+/** Quantos cartoes (incluindo o destaque) a faixa da home mostra agora. */
+let homeCartoesVisiveis = HOME_FAIXA_ITENS;
+
 /**
  * O que as faixas precisam do servidor (guardado por playlist).
  *
@@ -2806,10 +2809,15 @@ async function itensAdicionados() {
   const caudas = await Promise.all(tipos.map(async (type) => {
     // Uma pagina um pouco maior que a faixa: o dedupe de versoes
     // (dublado/legendado, HD/4K) descarta alguns cartoes.
-    const pagina = await api.channels({ group: '__all__', type, offset: 0, limit: 24 }).catch(() => null);
-    // O titulo adulto nunca entra na tela inicial, mesmo com o PIN ativo.
-    const seguros = ((pagina && pagina.items) || []).filter((item) => !item.adult);
-    return dedupePorTitulo(seguros).slice(0, HOME_FAIXA_ITENS);
+    const pagina = await api.channels({
+      group: '__all__',
+      type,
+      offset: 0,
+      limit: 24,
+      exclude: (readBlockedCategories()[type] || []).join(','),
+    }).catch(() => null);
+    // O conteudo das categorias bloqueadas fica fora da tela inicial.
+    return dedupePorTitulo((pagina && pagina.items) || []).slice(0, HOME_FAIXA_ITENS);
   }));
   return { filmes: caudas[0], series: caudas[1] };
 }
@@ -3002,18 +3010,56 @@ function abrirCatalogo(tipo) {
 }
 
 /**
- * O tamanho do cartao das faixas.
+ * Distribui cartoes numa faixa para preencher a largura disponivel.
  *
- * A tela inicial tenta caber na janela: as faixas encolhem o cartao para
- * isso. A partir de quatro faixas (ou em janelas baixas) o cartao atinge o
- * minimo e a tela passa a rolar na vertical — o que e' melhor do que cartoes
- * ilegiveis ou faixas cortadas. A rolagem horizontal continua sendo a de
- * cada trilho.
+ * O numero de cartoes e' o maior que ainda respeita o piso de largura; a
+ * largura de cada cartao e' calculada para os cartoes + espacos ocuparem a
+ * faixa inteira, sem sobra no fim. Quando ha destaque, ele conta como
+ * `HOME_DESTAQUE_FATOR` larguras de um cartao normal (16:9 na mesma altura),
+ * entao o destaque nunca precisa ser esticado para preencher a linha.
+ *
+ * @param {number} largura largura util do trilho
+ * @param {number} gap espaco entre cartoes
+ * @param {object} [opcoes]
+ * @param {boolean} [opcoes.destaque] o primeiro cartao e' destaque 16:9?
+ * @param {number} [opcoes.maxCartoes] teto de cartoes na faixa
+ * @param {number} [opcoes.minLargura] piso de largura do cartao normal
+ * @param {number} [opcoes.maxLargura] teto de largura (altura disponivel)
+ * @returns {{ quantidade: number, largura: number }}
+ */
+function distribuirCartoesFaixa(largura, gap, {
+  destaque = false,
+  maxCartoes = HOME_FAIXA_ITENS,
+  minLargura = HOME_CARTAO_MIN,
+  maxLargura = Infinity,
+} = {}) {
+  const fator = destaque ? HOME_DESTAQUE_FATOR : 1;
+  const maximo = Math.max(1, Math.floor(maxCartoes));
+  const teto = Math.max(minLargura, maxLargura);
+  const espaco = Math.max(0, gap);
+  let escolha = { quantidade: 1, largura: Math.min(minLargura, teto) };
+  for (let n = 1; n <= maximo; n += 1) {
+    // n cartoes = 1 destaque (se houver) + (n - 1) normais. Ficamos com a
+    // maior quantidade que ainda respeita o piso; o teto de altura so limita
+    // a largura final (quando a janela e' baixa, as faixas rolam na vertical).
+    const larguraCartao = (largura - espaco * (n - 1)) / (fator + (n - 1));
+    if (!(larguraCartao >= minLargura)) break;
+    escolha = {
+      quantidade: n,
+      largura: Math.min(larguraCartao, teto),
+    };
+  }
+  return escolha;
+}
+
+/**
+ * Mede o espaco que as faixas gastam alem dos cartoes e o teto de largura
+ * que a altura da janela permite (para as faixas caberem sem rolagem).
  *
  * @param {number} quantas quantas faixas vao aparecer
- * @returns {string} a largura do cartao (em pixels)
+ * @returns {{ larguraTrilho: number, colGap: number, maxLargura: number }}
  */
-function tamanhoCartaoHome(quantas) {
+function limitesFaixaHome(quantas) {
   // A altura da home nao depende do tamanho dos cartoes (ela e' a area que
   // sobrou da janela), entao o calculo nao se realimenta.
   const altura = (els.home && els.home.clientHeight) || window.innerHeight;
@@ -3045,62 +3091,54 @@ function tamanhoCartaoHome(quantas) {
   const alturaCartao = (disponivel
     - entre * Math.max(0, quantas - 1)
     - gasto) / Math.max(1, quantas);
-  // A largura ideal seria dividir a faixa pelos 10 cartoes, mas o cartao nao
-  // encolhe abaixo do minimo. Primeiro calculamos quantos cabem no piso; depois
-  // o cartao CRESCE para preencher a faixa com essa quantidade - o tamanho tambem
-  // se ajusta quando a quantidade reduz, em vez de sobrar espaco vazio. A altura
-  // disponivel continua sendo o teto: se a tela for baixa, a home rola em vez de
-  // encoler o cartao abaixo do piso.
   const larguraTrilho = (els.homeFaixas && els.homeFaixas.clientWidth) || window.innerWidth;
   const medida = els.homeFaixas && els.homeFaixas.querySelector('.home-faixa-trilho');
   const colGap = medida
     ? (Number.parseFloat(getComputedStyle(medida).columnGap) || 14)
     : 14;
-  // Sem arredondar para baixo: a largura fracionaria faz os cartoes + gaps
-  // ocuparem o trilho inteiro, encostando na borda.
-  const quantosNoPiso = Math.max(
-    1,
-    Math.floor((larguraTrilho + colGap) / (HOME_CARTAO_MIN + colGap)),
-  );
-  const quantos = Math.min(HOME_FAIXA_ITENS, quantosNoPiso);
-  const larguraLivre = (larguraTrilho - colGap * (quantos - 1)) / quantos;
   const alturaBaseada = Math.max(80, (alturaCartao * 2) / 3);
-  const largura = Math.max(HOME_CARTAO_MIN, Math.min(larguraLivre, alturaBaseada));
-  return `${largura.toFixed(2)}px`;
+  return { larguraTrilho, colGap, maxLargura: Math.max(HOME_CARTAO_MIN, alturaBaseada) };
 }
 
 /**
- * Ajusta a quantidade e o preenchimento das faixas da home.
+ * Calcula o layout das faixas da home: largura dos cartoes (e do destaque,
+ * sempre 16:9 na mesma altura) e quantos cartoes cabem preenchendo a linha.
  *
- * A quantidade acompanha a tela em vez de o cartao encolher: o primeiro cartao
- * (destaque) e' mais largo e fica sempre visivel, e os cartoes normais seguintes
- * sao escondidos a partir de quantos cabem depois dele. A largura do destaque
- * entao ESTICA para ocupar a largura que sobra, de modo que a faixa fecha sem
- * vazio a direita - mantendo a altura igual a dos cartoes normais (alinhados).
+ * @param {number} quantas quantas faixas vao aparecer
+ * @returns {{ quantidade: number, cartao: number, destaqueLargura: number, destaqueAltura: number }}
+ */
+function layoutFaixasHome(quantas) {
+  const { larguraTrilho, colGap, maxLargura } = limitesFaixaHome(quantas);
+  const escolha = distribuirCartoesFaixa(larguraTrilho, colGap, {
+    destaque: true,
+    maxCartoes: HOME_FAIXA_ITENS,
+    minLargura: HOME_CARTAO_MIN,
+    maxLargura,
+  });
+  return {
+    quantidade: escolha.quantidade,
+    cartao: escolha.largura,
+    destaqueLargura: escolha.largura * HOME_DESTAQUE_FATOR,
+    destaqueAltura: escolha.largura * 1.5,
+  };
+}
+
+/**
+ * Ajusta a quantidade de cartoes das faixas da home.
+ *
+ * O primeiro cartao (destaque) fica sempre visivel, e os cartoes normais
+ * seguintes sao escondidos a partir da quantidade calculada em
+ * `layoutFaixasHome` (que ja preenche a linha sem esticar o destaque).
  */
 function ajustarQuantidadeCartoesHome() {
   if (!els.homeFaixas) return;
-  const trilhoMedida = els.homeFaixas.querySelector('.home-faixa-trilho');
-  if (!trilhoMedida) return;
-  const larguraTrilho = els.homeFaixas.clientWidth || window.innerWidth;
-  const colGap = Number.parseFloat(getComputedStyle(trilhoMedida).columnGap) || 14;
-  const larguraCartao = Number.parseFloat(
-    getComputedStyle(els.homeFaixas).getPropertyValue('--home-cartao'),
-  ) || HOME_CARTAO_MIN;
-  // Base do destaque (16:9 na altura do cartao normal): com ela contamos quantos
-  // cartoes normais cabem. Depois o destaque cresce ate' fechar a largura que
-  // sobra, entao destaque + normais preenchem o trilho inteiro.
-  const baseDestaque = larguraCartao * HOME_DESTAQUE_FATOR;
-  const normales = Math.max(0, Math.floor((larguraTrilho - baseDestaque) / (larguraCartao + colGap)));
-  const destaque = Math.max(baseDestaque, larguraTrilho - normales * (larguraCartao + colGap));
-  els.homeFaixas.style.setProperty('--home-destaque-largura', `${destaque.toFixed(2)}px`);
-  els.homeFaixas.style.setProperty('--home-destaque-altura', `${(larguraCartao * 1.5).toFixed(2)}px`);
+  const normais = Math.max(0, homeCartoesVisiveis - 1);
   for (const faixa of els.homeFaixas.querySelectorAll('.home-faixa')) {
     const trilho = faixa.querySelector('.home-faixa-trilho');
     if (!trilho) continue;
     const cartoes = trilho.children;
     for (let i = 0; i < cartoes.length; i += 1) {
-      cartoes[i].hidden = i === 0 ? false : i - 1 >= normales;
+      cartoes[i].hidden = i === 0 ? false : i - 1 >= normais;
     }
   }
 }
@@ -3146,11 +3184,21 @@ function ajustarTamanhoFaixasHome() {
   // leitura de layout no proprio laco forca o navegador a recalcular, entao
   // o resultado nao depende de um quadro de animacao (que nao roda em aba
   // escondida).
+  let layout = null;
   for (let volta = 0; volta < 4; volta += 1) {
-    const largura = tamanhoCartaoHome(quantas);
-    if (els.homeFaixas.style.getPropertyValue('--home-cartao') === largura) break;
+    layout = layoutFaixasHome(quantas);
+    const largura = `${layout.cartao.toFixed(2)}px`;
+    const larguraDestaque = `${layout.destaqueLargura.toFixed(2)}px`;
+    const alturaDestaque = `${layout.destaqueAltura.toFixed(2)}px`;
+    const igual = els.homeFaixas.style.getPropertyValue('--home-cartao') === largura
+      && els.homeFaixas.style.getPropertyValue('--home-destaque-largura') === larguraDestaque
+      && els.homeFaixas.style.getPropertyValue('--home-destaque-altura') === alturaDestaque;
+    if (igual) break;
     els.homeFaixas.style.setProperty('--home-cartao', largura);
+    els.homeFaixas.style.setProperty('--home-destaque-largura', larguraDestaque);
+    els.homeFaixas.style.setProperty('--home-destaque-altura', alturaDestaque);
   }
+  if (layout) homeCartoesVisiveis = layout.quantidade;
   // Depois do tamanho: a quantidade de cartoes visiveis acompanha a tela.
   ajustarQuantidadeCartoesHome();
 }
@@ -3630,6 +3678,87 @@ function reajustarPrevia() {
   renderPreviaCanais();
 }
 
+/**
+ * Layout dos cartoes de filmes/series da pesquisa.
+ *
+ * Segue o mesmo criterio das faixas da home: a quantidade de cartoes e a
+ * largura de cada um sao calculadas para preencher a linha, com o piso de
+ * `HOME_CARTAO_MIN` e um teto vindo da altura disponivel da pagina. Assim a
+ * pesquisa usa cartoes do mesmo porte da home em vez de 10 colunas fixas.
+ *
+ * @returns {{ quantidade: number, largura: number } | null}
+ */
+function layoutGradeBusca() {
+  if (!els.searchPage || els.searchPage.hidden || !els.searchBody) return null;
+  const grids = [els.vodMovies, els.vodSeries].filter(
+    (grid) => grid && grid.closest('.vod-section') && !grid.closest('.vod-section').hidden,
+  );
+  if (!grids.length) return null;
+  const largura = els.searchBody.clientWidth || grids[0].clientWidth;
+  if (!(largura > 0)) return null;
+  const gap = Number.parseFloat(getComputedStyle(grids[0]).columnGap) || 14;
+
+  const estBody = getComputedStyle(els.searchBody);
+  const secoes = [...els.searchBody.children].filter(
+    (el) => el.classList && el.classList.contains('vod-section') && !el.hidden,
+  );
+  let gasto = (Number.parseFloat(estBody.paddingTop) || 0)
+    + (Number.parseFloat(estBody.paddingBottom) || 0);
+  gasto += (Number.parseFloat(estBody.rowGap) || 0) * Math.max(0, secoes.length - 1);
+  for (const secao of secoes) {
+    const grid = grids.find((item) => item.closest('.vod-section') === secao);
+    if (!grid) {
+      // Canais (ou outra secao sem cartoes 2:3): ocupa a altura medida.
+      gasto += secao.offsetHeight;
+      continue;
+    }
+    const head = secao.querySelector('.vod-section-head');
+    gasto += head ? head.offsetHeight : 0;
+    gasto += Number.parseFloat(getComputedStyle(secao).rowGap) || 0;
+    const estGrid = getComputedStyle(grid);
+    gasto += (Number.parseFloat(estGrid.paddingTop) || 0)
+      + (Number.parseFloat(estGrid.paddingBottom) || 0);
+  }
+
+  const alturaPagina = els.searchBody.clientHeight || window.innerHeight;
+  const disponivel = Math.max(160, alturaPagina - gasto);
+  const alturaCartao = disponivel / grids.length;
+  const maxLargura = Math.max(HOME_CARTAO_MIN, (alturaCartao * 2) / 3);
+  return distribuirCartoesFaixa(largura, gap, {
+    destaque: false,
+    maxCartoes: HOME_FAIXA_ITENS,
+    minLargura: HOME_CARTAO_MIN,
+    maxLargura,
+  });
+}
+
+/**
+ * Aplica o layout calculado aos grids de filmes/series da pesquisa.
+ *
+ * Na previa (campo vazio) os cartoes que nao cabem na linha ficam escondidos,
+ * como na home. Com um termo de busca a faixa continua deslizavel: a largura
+ * dos cartoes e' a mesma, e o restante dos resultados fica na rolagem.
+ */
+function ajustarGradeBusca() {
+  if (!els.searchPage || els.searchPage.hidden) return;
+  const layout = layoutGradeBusca();
+  if (!layout) return;
+  const largura = `${layout.largura.toFixed(2)}px`;
+  for (const grid of [els.vodMovies, els.vodSeries]) {
+    if (!grid) continue;
+    grid.style.setProperty('--busca-cartao', largura);
+    const previa = grid.classList.contains('previa');
+    let indice = 0;
+    for (const filho of grid.children) {
+      const cartao = filho.classList
+        && (filho.classList.contains('vod-card') || filho.classList.contains('skeleton-card'));
+      if (!cartao) continue;
+      filho.hidden = previa ? indice >= layout.quantidade : false;
+      indice += 1;
+    }
+  }
+}
+
 /** Titulos ja desenhados no catalogo quando a aba mostra uma busca. */
 const catalogoBuscaVistos = criarRegistroTitulos();
 
@@ -4032,19 +4161,15 @@ function abrirCanalDaBusca(channel) {
 /**
  * Chaves de categoria que a busca nao deve mostrar.
  *
- * Sao as mesmas que o painel da biblioteca ja esconde: as marcadas em
- * Configuracoes e as categorias adultas trancadas (`locked`). O servidor
- * recebe a lista e remove os itens antes de paginar.
+ * Sao as bloqueadas nas Configuracoes: o conteudo delas fica oculto em todos
+ * os lugares, menos dentro da propria categoria quando aberta com o PIN. O
+ * servidor recebe a lista e remove os itens antes de paginar.
  *
  * @param {string} tipo 'live' | 'movie' | 'series'
  * @returns {string} chaves separadas por virgula
  */
 function chavesExcluidasBusca(tipo) {
-  const ocultas = readHiddenCategories()[tipo] || [];
-  const bloqueadas = (state.categories[tipo] || [])
-    .filter((cat) => cat.locked)
-    .map((cat) => cat.key);
-  return [...new Set([...ocultas, ...bloqueadas])].join(',');
+  return (readBlockedCategories()[tipo] || []).join(',');
 }
 
 /**
@@ -4134,6 +4259,9 @@ async function carregarBusca(chave, tipo, generation) {
         const novos = renderVodCards(els.vodSeries, items, true, st.vistos, true);
         if (novos.length) agendarCoversVod(novos);
       }
+      // A largura dos cartoes e a quantidade visivel na previa acompanham a
+      // janela (mesmo criterio das faixas da home).
+      ajustarGradeBusca();
 
       // Quantos itens aparecem na tela agora. Na previa, a deduplicacao
       // pode reduzir a quantidade; com termo, cada variante vira um cartao.
@@ -4325,8 +4453,9 @@ async function runVodSearch(query) {
   els.vodMovies.classList.toggle('previa', previa);
   els.vodSeries.classList.toggle('previa', previa);
   // A faixa dos canais usa a quantidade para dividir a linha em partes iguais
-  // (o valor definitivo vem quando os canais chegam — `renderPreviaCanais`).
+  // (o valor definitivo vem quando os canais chegam - `renderPreviaCanais`).
   els.vodChannels.style.setProperty('--n', BUSCA_PREVIA.channels);
+  ajustarGradeBusca();
 
   try {
     await Promise.all(TIPOS_BUSCA.map(([chave, tipo]) => carregarBusca(chave, tipo, generation)));
@@ -4555,7 +4684,7 @@ async function atualizaInfoParental() {
     }
     els.parentalForm.classList.toggle('bloqueado', bloqueado);
   } catch {
-    if (els.parentalInfo) els.parentalInfo.textContent = 'PIN das categorias adultas';
+    if (els.parentalInfo) els.parentalInfo.textContent = 'PIN das categorias bloqueadas';
   }
 }
 
@@ -4719,29 +4848,59 @@ function apagarHistorico(kind) {
   toast(`Histórico de ${alvo} limpo.`);
 }
 
-/* --- categorias ocultas e classificacao (configuracoes) --- */
+/* --- categorias bloqueadas e classificacao (configuracoes) --- */
 
-/** Rotulo de cada biblioteca no dialogo "Ocultar categorias". */
+/** Rotulo de cada biblioteca no dialogo "Gerenciar categorias". */
 const CATS_NOME = { live: 'Canais', movie: 'Filmes', series: 'Séries' };
 
-/** Selecao em andamento no dialogo: { kind, ocultas: Set<string> }. */
+/** Selecao em andamento no dialogo: { kind, bloqueadas: Set<string> }. */
 let catsSelecao = null;
 
+/** Textos do PIN exigido antes de abrir "Gerenciar categorias". */
+const PIN_TEXTO_CATEGORIAS = {
+  titulo: 'Gerenciar categorias',
+  mensagem: 'Digite o PIN do controle dos pais para gerenciar as categorias.',
+  botao: 'Continuar',
+  aviso: '',
+};
+
+/** O PIN usado so para liberar esta acao nao pode continuar valendo depois. */
+function limparPinDasCategorias() {
+  api.setParentalPin('');
+}
+
 /**
- * Texto das linhas do card "Ocultar categorias": quantas categorias daquela
- * aba estao ocultas.
+ * Confere o PIN antes de abrir o dialogo de categorias.
+ *
+ * O PIN vale so para a checagem desta acao: assim que ele e' aceito (ou o
+ * dialogo e' cancelado) o cliente e' limpo, sem deixar a biblioteca liberada
+ * por tempo indeterminado.
+ *
+ * @param {string} kind 'live', 'movie' ou 'series'
+ */
+async function abrirCategoriasComPin(kind) {
+  if (!KINDS[kind]) return;
+  const liberado = await pedirPin(PIN_TEXTO_CATEGORIAS);
+  limparPinDasCategorias();
+  if (!liberado) return;
+  abrirCategorias(kind);
+}
+
+/**
+ * Texto das linhas do card "Gerenciar categorias": quantas categorias daquela
+ * aba estao bloqueadas.
  */
 function atualizaInfoCategorias() {
-  const ocultas = readHiddenCategories();
-  const alvos = { live: els.ocultasLive, movie: els.ocultasMovie, series: els.ocultasSeries };
+  const bloqueadas = readBlockedCategories();
+  const alvos = { live: els.bloqueadasLive, movie: els.bloqueadasMovie, series: els.bloqueadasSeries };
   for (const kind of Object.keys(KINDS)) {
     const alvo = alvos[kind];
     if (!alvo) continue;
     const total = (state.categories[kind] || []).length;
-    const n = ocultas[kind].filter((chave) => (state.categories[kind] || []).some((cat) => cat.key === chave)).length;
+    const n = bloqueadas[kind].filter((chave) => (state.categories[kind] || []).some((cat) => cat.key === chave)).length;
     if (!total) alvo.textContent = 'Sem categorias carregadas';
-    else if (!n) alvo.textContent = 'Todas visíveis';
-    else alvo.textContent = `${n} de ${total} ocultas`;
+    else if (!n) alvo.textContent = 'Nenhuma bloqueada';
+    else alvo.textContent = `${n} de ${total} bloqueadas`;
   }
 }
 
@@ -4758,17 +4917,17 @@ function atualizaBotaoTodos() {
 
 /**
  * Abre o dialogo com todas as categorias da aba, marcando as que ja estao
- * ocultas. Confirmar grava; cancelar descarta.
+ * bloqueadas. Confirmar grava; cancelar descarta.
  *
  * @param {string} kind 'live', 'movie' ou 'series'
  */
 function abrirCategorias(kind) {
   if (!KINDS[kind]) return;
   const categorias = state.categories[kind] || [];
-  catsSelecao = { kind, ocultas: new Set(readHiddenCategories()[kind] || []) };
-  els.catsTitulo.textContent = `Ocultar categorias de ${CATS_NOME[kind]}`;
+  catsSelecao = { kind, bloqueadas: new Set(readBlockedCategories()[kind] || []) };
+  els.catsTitulo.textContent = `Gerenciar categorias de ${CATS_NOME[kind]}`;
   els.catsDesc.textContent = categorias.length
-    ? 'Marque as categorias que devem sumir do painel. As que ficarem desmarcadas continuam aparecendo.'
+    ? 'Marque as categorias que devem ficar bloqueadas. O conteúdo delas fica oculto e pede o PIN para abrir.'
     : 'Carregue uma playlist para ver as categorias.';
   els.catsList.innerHTML = '';
 
@@ -4781,7 +4940,7 @@ function abrirCategorias(kind) {
     const caixa = document.createElement('input');
     caixa.type = 'checkbox';
     caixa.value = categoria.key;
-    caixa.checked = catsSelecao.ocultas.has(categoria.key);
+    caixa.checked = catsSelecao.bloqueadas.has(categoria.key);
 
     const nome = document.createElement('span');
     nome.className = 'cats-nome';
@@ -4793,8 +4952,8 @@ function abrirCategorias(kind) {
 
     caixa.addEventListener('change', () => {
       if (!catsSelecao) return;
-      if (caixa.checked) catsSelecao.ocultas.add(categoria.key);
-      else catsSelecao.ocultas.delete(categoria.key);
+      if (caixa.checked) catsSelecao.bloqueadas.add(categoria.key);
+      else catsSelecao.bloqueadas.delete(categoria.key);
       atualizaBotaoTodos();
     });
 
@@ -4813,27 +4972,45 @@ function abrirCategorias(kind) {
 /** Fecha o dialogo sem gravar nada. */
 function fecharCategorias() {
   catsSelecao = null;
+  limparPinDasCategorias();
   els.catsList.innerHTML = '';
   fecharModal(els.catsModal);
 }
 
+/** Marca que a lista aberta na biblioteca precisa ser refeita ao voltar. */
+let recarregarBiblioteca = false;
+
 /**
- * Aplica a selecao do dialogo: grava e repinta o painel. Se a categoria
- * aberta foi ocultada, a aba volta para a primeira categoria visivel.
+ * Aplica a selecao do dialogo: invalida os caches que dependem das categorias
+ * bloqueadas (home, favoritos e historicos), repinta o painel e recarrega a
+ * lista quando a biblioteca esta em cena.
  *
  * @param {string} kind 'live', 'movie' ou 'series'
  */
-function aplicarCategoriasOcultas(kind) {
-  const visiveis = visibleCategories(kind);
-  if (!visiveis.some((cat) => cat.key === state.group)) {
-    state.group = visiveis.length ? visiveis[0].key : null;
-    state.favoritesOnly = false;
-    state.continueOnly = false;
-    state.recentOnly = false;
-  }
+function aplicarCategoriasBloqueadas(kind) {
+  trancarCategoriaBloqueada();
+  // Home, favoritos e historicos escondem o conteudo bloqueado: os caches
+  // antigos nao valem mais.
+  historicoCache = { escopo: null, em: 0, resposta: null };
+  state.historySafe.recent.clear();
+  state.historySafe.progress.clear();
+  homeFaixasGeracao += 1;
+  homeFaixas = { url: '', carregando: false, prontas: false, filmes: [], series: [] };
   renderGroups();
   atualizaInfoCategorias();
-  if (state.kind === kind && !state.query) loadChannels({ reset: true });
+  validarHistorico().then(() => {
+    refreshRecentCount();
+    refreshContinueCount();
+    renderGroups();
+  }).catch(() => {});
+  refreshFavoriteKinds().then(() => renderGroups()).catch(() => {});
+  if (state.kind === kind) {
+    if (currentView() === 'main') {
+      loadChannels({ reset: true });
+    } else {
+      recarregarBiblioteca = true;
+    }
+  }
 }
 
 /* --- controles da pagina de configuracoes --- */
@@ -4892,10 +5069,11 @@ els.limparCanais.addEventListener('click', () => { confirmarLimpeza('live'); });
 els.limparFilmes.addEventListener('click', () => { confirmarLimpeza('movie'); });
 els.limparSeries.addEventListener('click', () => { confirmarLimpeza('series'); });
 
-// "Ocultar categorias": cada linha abre o dialogo com as categorias da aba.
-els.ocultarLive.addEventListener('click', () => { abrirCategorias('live'); });
-els.ocultarMovie.addEventListener('click', () => { abrirCategorias('movie'); });
-els.ocultarSeries.addEventListener('click', () => { abrirCategorias('series'); });
+// "Gerenciar categorias": cada linha pede o PIN e abre o dialogo com as
+// categorias da aba. O PIN nao fica ativo depois da acao.
+els.bloquearLive.addEventListener('click', () => { abrirCategoriasComPin('live'); });
+els.bloquearMovie.addEventListener('click', () => { abrirCategoriasComPin('movie'); });
+els.bloquearSeries.addEventListener('click', () => { abrirCategoriasComPin('series'); });
 
 // "Selecionar todos" e' um interruptor: marca tudo ou desmarca tudo.
 els.catsAll.addEventListener('click', () => {
@@ -4904,8 +5082,8 @@ els.catsAll.addEventListener('click', () => {
   const todos = caixas.length > 0 && caixas.every((caixa) => caixa.checked);
   for (const caixa of caixas) {
     caixa.checked = !todos;
-    if (todos) catsSelecao.ocultas.delete(caixa.value);
-    else catsSelecao.ocultas.add(caixa.value);
+    if (todos) catsSelecao.bloqueadas.delete(caixa.value);
+    else catsSelecao.bloqueadas.add(caixa.value);
   }
   atualizaBotaoTodos();
 });
@@ -4913,12 +5091,12 @@ els.catsAll.addEventListener('click', () => {
 els.catsConfirm.addEventListener('click', () => {
   if (!catsSelecao) return;
   const { kind } = catsSelecao;
-  const mapa = readHiddenCategories();
-  mapa[kind] = [...catsSelecao.ocultas];
-  writeHiddenCategories(mapa);
+  const mapa = readBlockedCategories();
+  mapa[kind] = [...catsSelecao.bloqueadas];
+  writeBlockedCategories(mapa);
   fecharCategorias();
-  aplicarCategoriasOcultas(kind);
-  toast('Categorias ocultas atualizadas.');
+  aplicarCategoriasBloqueadas(kind);
+  toast('Categorias bloqueadas atualizadas.');
 });
 
 els.catsCancel.addEventListener('click', () => fecharCategorias());
@@ -5068,12 +5246,12 @@ els.confirmModal.addEventListener('keydown', (event) => {
   prenderTabNoModal(els.confirmModal, event);
 });
 
-/* Textos do dialogo do PIN: o acesso a uma categoria adulta. */
+/* Textos do dialogo do PIN: o acesso a uma categoria bloqueada. */
 const PIN_TEXTO_PADRAO = {
-  titulo: 'Conteúdo restrito',
-  mensagem: 'Esta categoria tem conteúdo adulto. Digite o PIN para acessar.',
-  botao: 'Acessar',
-  aviso: 'Conteúdo adulto liberado.',
+  titulo: 'Categoria bloqueada',
+  mensagem: 'Digite o PIN do controle dos pais para abrir esta categoria.',
+  botao: 'Desbloquear',
+  aviso: 'Categoria desbloqueada.',
 };
 
 /**
@@ -5107,7 +5285,7 @@ function fecharDialogoPin(resultado) {
   resolver(resultado);
 }
 
-/** Confere o PIN digitado; se estiver certo, libera o acesso na sessao. */
+/** Confere o PIN digitado; se estiver certo, libera a categoria em espera. */
 async function confirmarPin() {
   const pin = els.pinInput.value.trim();
   if (!pin) {
@@ -5126,16 +5304,12 @@ async function confirmarPin() {
     return;
   }
   if (!pinDialog) return;
-  // O PIN fica so na memoria desta aba: recarregar a pagina tranca tudo.
+  // O PIN fica so na memoria desta aba (e so' enquanto a categoria bloqueada
+  // estiver aberta): recarregar a pagina ou sair dela tranca tudo de novo.
   api.setParentalPin(pin);
   const aviso = pinDialog.texto.aviso;
   fecharDialogoPin(true);
   if (aviso) toast(aviso);
-  // O PIN libera os favoritos adultos: os badges precisam ser recalculados
-  // (a lista de favoritos marca o tipo pelo servidor).
-  refreshFavoriteKinds().then(() => {
-    if (state.favoritesOnly) loadChannels({ reset: true });
-  }).catch(() => {});
 }
 
 els.pinConfirm.addEventListener('click', () => { confirmarPin(); });
@@ -5162,8 +5336,8 @@ els.pinInput.addEventListener('keydown', (event) => {
 /**
  * Executa uma chamada que pode pedir o PIN.
  *
- * O servidor responde 403 com `requiresPin` quando a categoria e' adulta e o
- * PIN nao foi informado: aqui o app pede a chave e repete a chamada.
+ * O servidor responde 403 com `requiresPin` quando a categoria esta bloqueada
+ * e o PIN nao foi informado: aqui o app pede a chave e repete a chamada.
  *
  * @param {Function} fn chamada da API
  * @returns {Promise<object>}
@@ -5200,8 +5374,9 @@ els.parentalForm.addEventListener('submit', async (event) => {
     toast(error.message || 'Não foi possível trocar o PIN.', 'error');
     return;
   }
-  // O novo PIN ja' esta' na mao de quem trocou: a sessao fica liberada.
-  api.setParentalPin(novo);
+  // Trocar o PIN acontece nas Configuracoes (fora de qualquer categoria):
+  // nenhuma categoria fica desbloqueada por isso.
+  trancarCategoriaBloqueada();
   els.pinAtual.value = '';
   els.pinNovo.value = '';
   els.pinConfirma.value = '';
@@ -5700,7 +5875,7 @@ async function recarregarPlaylist(url, botao) {
 /**
  * Limpa tudo que o app guardou de uma playlist: o cache do servidor
  * (indice em memoria + disco, playlist e EPG) e os dados do navegador
- * (favoritos, progresso, historicos, categorias ocultas e a marcacao de
+ * (favoritos, progresso, historicos, categorias bloqueadas e a marcacao de
  * recarga diaria). E' por URL: as outras playlists continuam com as delas.
  *
  * Usado ao remover uma playlist e ao adicionar uma nova: nos dois casos a
@@ -5731,6 +5906,7 @@ async function limparCacheDaPlaylist(url, epgUrl) {
  * ja foram limpos pelo backend e pelo navegador).
  */
 function resetarEstadoPlaylist() {
+  trancarCategoriaBloqueada();
   state.groups = [];
   state.total = 0;
   state.seriesTotal = 0;
@@ -6109,25 +6285,18 @@ function renderGroups() {
 
   // As categorias do provedor, ja separadas por tipo de conteudo: a aba
   // "Canais" ve so as categorias de live, "Filmes" as de vod e "Series" as
-  // de series (a API Xtream entrega a taxonomia de cada uma). As ocultas nas
-  // Configuracoes nem entram na lista; em Canais a ordem segue a
+  // de series (a API Xtream entrega a taxonomia de cada uma). As bloqueadas
+  // continuam no painel com cadeado; em Canais a ordem segue a
   // classificacao escolhida.
   const categorias = visibleCategories(state.kind);
-  if (!categorias.length && (state.categories[state.kind] || []).length) {
-    // Tudo oculto: sem esta nota o painel pareceria vazio por erro.
-    const nota = document.createElement('li');
-    nota.className = 'groups-nota';
-    nota.textContent = 'Todas as categorias estão ocultas nas Configurações.';
-    els.groups.appendChild(nota);
-  }
   for (const category of categorias) {
     const entry = {
       key: category.key,
       label: category.label,
       count: category.count,
       depth: category.depth || 0,
-      // Categoria adulta: trancada ate o PIN do controle dos pais.
-      locked: Boolean(category.locked),
+      // Categoria bloqueada nas Configuracoes: pede o PIN para abrir.
+      blocked: categoriaBloqueada(state.kind, category.key),
     };
     const selected = entry.key === state.group && !state.favoritesOnly;
 
@@ -6149,8 +6318,8 @@ function renderGroups() {
     count.className = 'count';
     count.textContent = entry.count.toLocaleString('pt-BR');
 
-    if (entry.locked) {
-      // Cadeado: avisa que a categoria pede o PIN.
+    if (entry.blocked) {
+      // Cadeado: avisa que a categoria esta bloqueada e pede o PIN.
       const cadeado = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
       cadeado.setAttribute('class', 'cat-lock');
       cadeado.setAttribute('viewBox', '0 0 24 24');
@@ -6240,6 +6409,28 @@ async function loadChannels({ reset = false } = {}) {
   // desses ocupa uma conexao com o provedor.
   cancelarDetalhe();
   state.loading = true;
+  recarregarBiblioteca = false;
+  // A biblioteca esta dentro de uma categoria bloqueada? So' continua
+  // desbloqueada se for exatamente a mesma categoria que o PIN liberou.
+  const emCategoriaBloqueada = Boolean(
+    !state.query
+    && !state.favoritesOnly
+    && !state.continueOnly
+    && !state.recentOnly
+    && state.group
+    && categoriaBloqueada(state.kind, state.group),
+  );
+  const mantemDesbloqueio = emCategoriaBloqueada && state.categoriaDesbloqueada === state.group;
+  if (!mantemDesbloqueio) {
+    const estavaDesbloqueada = Boolean(state.categoriaDesbloqueada);
+    trancarCategoriaBloqueada();
+    // Sair da categoria bloqueada nao pode deixar os cartoes dela na tela
+    // enquanto a proxima lista chega (nem em outro filtro/aba).
+    if (estavaDesbloqueada && (els.channels.children.length || els.catalog.children.length)) {
+      els.channels.innerHTML = '';
+      els.catalog.innerHTML = '';
+    }
+  }
   if (reset) {
     state.offset = 0;
     // Trocar de categoria/aba comeca do topo da lista, nao do ponto onde a
@@ -6266,8 +6457,8 @@ async function loadChannels({ reset = false } = {}) {
     let data;
     if (state.continueOnly && !state.query) {
       // O progresso mora no navegador, mas o servidor confirma quais ids
-      // podem aparecer. Conteudo adulto nunca e desenhado, mesmo com o PIN
-      // informado; se a confirmacao falhar, a lista fica fechada.
+      // podem aparecer. Conteudo de categoria bloqueada nunca e desenhado;
+      // se a confirmacao falhar, a lista fica fechada.
       await validarHistorico();
       const items = state.progress
         .filter((item) => item.type === state.kind
@@ -6304,7 +6495,7 @@ async function loadChannels({ reset = false } = {}) {
     } else if (state.recentOnly && !state.query) {
       // "Visto Recentemente": os ids guardados no navegador, na ordem do
       // historico (do mais recente para o mais antigo). O servidor devolve os
-      // canais a partir dos ids e nunca inclui conteudo adulto.
+      // canais a partir dos ids e nao inclui os de categorias bloqueadas.
       const historico = await validarHistorico();
       const ids = state.recent
         .filter((id) => state.historySafe.recent.has(id))
@@ -6312,7 +6503,7 @@ async function loadChannels({ reset = false } = {}) {
       data = { total: 0, items: [] };
       if (ids.length && historico) {
         const porId = new Map((historico.items || []).map((item) => [item.id, item]));
-        data.items = ids.map((id) => porId.get(id)).filter((item) => item && !item.adult);
+        data.items = ids.map((id) => porId.get(id)).filter(Boolean);
         data.total = data.items.length;
       }
     } else if (!state.group && !state.query) {
@@ -6320,8 +6511,14 @@ async function loadChannels({ reset = false } = {}) {
       // usuario escolher uma categoria no painel. Nada e pedido ao servidor.
       data = { total: 0, items: [] };
     } else {
-      // Uma categoria adulta responde 403 pedindo o PIN: o app pede a chave
-      // e repete o pedido.
+      const chavesBloqueadas = chavesBloqueadasTodas();
+      // Dentro da propria categoria bloqueada (ja' desbloqueada) os itens
+      // dela aparecem; nos demais lugares ficam todos de fora.
+      const excluir = chavesBloqueadas
+        .filter((chave) => !(emCategoriaBloqueada && chave === state.group))
+        .join(',');
+      // Uma categoria bloqueada responde 403 pedindo o PIN: o app pede a
+      // chave e repete o pedido.
       data = await comPin(() => api.channels({
         // A busca da barra do topo olha a aba INTEIRA: a categoria escolhida
         // (e os filtros de Favoritos/Continue Assistindo) nao recortam o
@@ -6332,10 +6529,15 @@ async function loadChannels({ reset = false } = {}) {
         q: state.query,
         offset: state.offset,
         limit: PAGE_SIZE,
+        exclude: excluir,
+        blocked: chavesBloqueadas.join(','),
         signal: channelsController.signal,
       }));
     }
     if (generation !== loadGeneration) return; // resposta de outra era: descarta
+    // PIN aceito: a categoria bloqueada atual fica destravada ate' o usuario
+    // sair dela.
+    if (emCategoriaBloqueada) state.categoriaDesbloqueada = state.group;
 
     // Agora sim: a resposta e' da categoria/aba atual, substitui o conteudo
     // que estava na tela (agradece o tempo que os cartoes antigos ficaram).
@@ -6401,7 +6603,10 @@ async function loadChannels({ reset = false } = {}) {
 
     if (state.epgLoaded) refreshNowBadges();
   } catch (error) {
-    if (generation === loadGeneration) toast(error.message, 'error');
+    if (generation === loadGeneration) {
+      toast(error.message, 'error');
+      if (emCategoriaBloqueada && !mantemDesbloqueio) trancarCategoriaBloqueada();
+    }
     // Sem mais nada a mostrar (primeira carga falhou): tira os esqueletos
     // em vez de deixa-los pulsando para sempre.
     removerSkeletons(els.catalog);
@@ -6968,13 +7173,7 @@ let pendingFullscreen = false;
 function selectChannel(channel) {
   state.current = channel;
   state.currentId = channel.id;
-  if (channel.adult) {
-    // O ultimo canal tambem e' um historico: conteudo adulto nao fica salvo
-    // para ser restaurado automaticamente depois.
-    removeStored(STORE.lastChannel);
-  } else {
-    writeStored(STORE.lastChannel, channel.id);
-  }
+  writeStored(STORE.lastChannel, channel.id);
   // Canal visto: entra no grupo "Visto Recentemente" (historico do navegador).
   recordRecent(channel);
   // Com algo escolhido o palco volta a mostrar player, informacoes e EPG.
@@ -7197,8 +7396,6 @@ function openVodDetail(channel, daBusca = false) {
   // anterior nao pode deixar o titulo cortado na abertura.
   els.vodDetail.scrollTop = 0;
   renderVodDetail();
-  // Item adulto sem o PIN do controle dos pais: o servidor pede a chave e o
-  // app repete o pedido depois que ela e' informada.
   // O provedor as vezes derruba a conexao no meio da consulta (ECONNRESET) —
   // em geral porque a resolucao de capas da categoria esta em rajada e o
   // servidor acabou de serializar o acesso. Aqui a consulta e repetida com
@@ -7451,9 +7648,6 @@ function quadroClassificacaoVd(classificacao) {
 function progressDoDetalhe(detalhe) {
   if (!detalhe) return null;
   const canal = detalhe.canal;
-  // Um titulo adulto pode estar aberto depois do PIN, mas o progresso dele
-  // nao aparece no detalhe: historico nunca revela conteudo adulto.
-  if (canal && canal.adult) return null;
   const seriesId = detalhe.dados && detalhe.dados.seriesId;
   const entrada = state.progress.find((item) => item.id === detalhe.id)
     || (seriesId ? state.progress.find((item) => item.seriesId === seriesId) : null)
@@ -7712,7 +7906,6 @@ function canalDoEpisodio(ep, ativa, detalhe) {
     cardId: detalhe.canal.id,
     cardName: detalhe.dados.titulo,
     cardLogo: detalhe.dados.capa || detalhe.canal.logo,
-    adult: Boolean(detalhe.canal.adult),
     seriesId: detalhe.dados.seriesId || '',
     epLabel: `T${ativa.temporada}E${ep.num}`,
     epTemporada: String(ativa.temporada),
@@ -7870,7 +8063,6 @@ els.vdWatch.addEventListener('click', () => {
       cardId: idDetalhe,
       cardName: titulo,
       cardLogo: capa,
-      adult: Boolean(detalhe.canal.adult),
       seriesId,
       epLabel: salvo.epLabel,
       epTemporada: salvo.epTemporada,
@@ -8560,10 +8752,12 @@ if (new URLSearchParams(window.location.search).has('debug')) {
     apagarHistorico,
     contaListasGuardadas,
     renderGroups,
-    // Categorias ocultas e classificacao (Configuracoes).
-    readHiddenCategories,
-    writeHiddenCategories,
+    // Categorias bloqueadas e classificacao (Configuracoes).
+    readBlockedCategories,
+    writeBlockedCategories,
     visibleCategories,
+    categoriaBloqueada,
+    trancarCategoriaBloqueada,
     channelSortOrder,
     // Tela inicial (o catalogo de coluna).
     renderHome,

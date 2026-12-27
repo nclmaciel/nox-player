@@ -27,9 +27,9 @@
  *   POST /api/cache/clear                 -> { url, epgUrl } apaga o cache de uma playlist
  *   GET  /api/proxy?url=                  -> stream repassar (CORS + Range + HLS rewrite)
  *
- * Controle dos pais: as categorias adultas ficam trancadas. O browser manda o
- * PIN no header `X-Parental-Pin`; sem ele (ou com o PIN errado) o servidor
- * responde 403 e nao entrega o conteudo adulto.
+ * Controle dos pais: as categorias bloqueadas nas Configuracoes ficam
+ * trancadas. O browser manda o PIN no header `X-Parental-Pin`; sem ele (ou com
+ * o PIN errado) o servidor responde 403 e nao entrega o conteudo da categoria.
  */
 import http from 'node:http';
 import fs from 'node:fs';
@@ -41,7 +41,6 @@ import { fileURLToPath } from 'node:url';
 import { parseM3U, channelsOfGroup, indexPool, searchPage, seriesSearchPage, slicePool, CONTENT_TYPES } from './lib/playlist.js';
 import { streamCreds, playlistCreds, matchSeries, normalizeMovie, normalizeSeries, seriesBaseName, chooseSeriesCover } from './lib/vod.js';
 import { CATEGORY_ACTIONS, normalizeCategoryList, matchCategory, organizeCategories } from './lib/categories.js';
-import { analyzeAdultContent } from './lib/adult.js';
 import { parseEpg, programmesFor, epgIdFor } from './lib/epg.js';
 import { proxyRequest } from './lib/proxy.js';
 import { fetchUpstream, fetchJson, readBuffer } from './lib/upstream.js';
@@ -892,7 +891,6 @@ async function loadPlaylist(rawUrl, refresh = false) {
       // As categorias oficiais do provedor foram gravadas junto: sem elas a
       // lista de categorias voltaria a ser a dos grupos da M3U.
       const data = organizeCategories(parsed, salvo.meta.categories || null);
-      data.adult = analyzeAdultContent(data);
       currentPlaylist = data;
       rememberUrl(key).catch(() => { /* lista de URLs e' um extra */ });
       touchLoading(key, {
@@ -971,10 +969,6 @@ async function loadPlaylist(rawUrl, refresh = false) {
         err.name = 'AbortError';
         throw err;
       }
-      // Marca o conteudo adulto (categorias e titulos) uma unica vez, quando a
-      // playlist e' indexada: o filtro do navegador e' so' uma consulta por
-      // pedido, sem varrer a playlist toda vez.
-      data.adult = analyzeAdultContent(data);
       const stats = {
         total: data.total,
         bytes: data.bytes,
@@ -1033,9 +1027,6 @@ async function loadPlaylist(rawUrl, refresh = false) {
 }
 
 function playlistSummary(data, stats, unlocked = false) {
-  // O detector roda sempre: as categorias adultas aparecem marcadas como
-  // bloqueadas (locked) e so abrem com o PIN do controle dos pais.
-  const adult = data.adult || analyzeAdultContent(data);
   return {
     ok: true,
     total: data.total,
@@ -1051,12 +1042,12 @@ function playlistSummary(data, stats, unlocked = false) {
     // Categorias organizadas pela API do provedor (Xtream), uma lista por
     // tipo de conteudo: e' o que a navegacao usa para filtrar.
     categories: {
-      live: (data.categories.live || []).map((cat) => publicCategory(cat, adult)),
-      movie: (data.categories.movie || []).map((cat) => publicCategory(cat, adult)),
-      series: (data.categories.series || []).map((cat) => publicCategory(cat, adult)),
+      live: (data.categories.live || []).map(publicCategory),
+      movie: (data.categories.movie || []).map(publicCategory),
+      series: (data.categories.series || []).map(publicCategory),
     },
-    // Controle dos pais: as categorias adultas ficam trancadas ate o usuario
-    // digitar o PIN (ver /api/parental).
+    // Controle dos pais: o PIN cadastrado protege as categorias bloqueadas
+    // pelo usuario nas Configuracoes (ver /api/parental).
     parental: {
       required: true,
       unlocked: Boolean(unlocked),
@@ -1074,8 +1065,6 @@ function playlistSummary(data, stats, unlocked = false) {
         count: group.count,
         live: group.live,
         primary: group.primary,
-        // Grupo adulto: fica visivel, mas trancado (PIN).
-        locked: adult.adultGroups.has(group.key),
         types: {
           live: group.types.live,
           movie: group.types.movie,
@@ -1098,11 +1087,8 @@ function playlistSummary(data, stats, unlocked = false) {
 
 /**
  * Categoria como o browser recebe: chave, rotulo e contagem real.
- *
- * `locked` marca as categorias adultas: elas aparecem na navegacao, mas so
- * abrem com o PIN do controle dos pais.
  */
-function publicCategory(category, adult = null) {
+function publicCategory(category) {
   return {
     key: category.key,
     id: category.id,
@@ -1110,7 +1096,6 @@ function publicCategory(category, adult = null) {
     count: category.count,
     depth: category.depth || 0,
     source: category.source,
-    locked: Boolean(adult && adult.adultCategoryKeys.has(category.key)),
   };
 }
 
@@ -1120,11 +1105,6 @@ function publicChannel(channel) {
   const labels = currentPlaylist && currentPlaylist.categoryLabels
     ? currentPlaylist.categoryLabels[channel.type]
     : null;
-  // O item adulto e' marcado para a interface poder esconde-lo: o controle
-  // dos pais tranca a categoria, mas a tela inicial nunca mostra conteudo
-  // adulto (nem quando o PIN ja' foi informado).
-  const adulto = Boolean(currentPlaylist && currentPlaylist.adult
-    && currentPlaylist.adult.adultIds.has(channel.id));
   return {
     id: channel.id,
     name: channel.name,
@@ -1136,8 +1116,6 @@ function publicChannel(channel) {
     url: channel.url,
     kind: channel.kind,
     type: channel.type,
-    // So' o item adulto leva a marca (o resto nao pesa no payload).
-    ...(adulto ? { adult: true } : {}),
   };
 }
 
@@ -1376,38 +1354,39 @@ function handleChannelsApi(req, res, query) {
   const kindParam = query.get('type') || '';
   // Filtro de conteudo: 'live' (canais), 'movie' (filmes), 'series' (cartoes).
   const kind = CONTENT_TYPES.includes(kindParam) ? kindParam : null;
-  // O PIN do controle dos pais: sem ele, as categorias adultas ficam
-  // trancadas (403) e os itens adultos nao aparecem nas listagens.
-  const unlocked = pinDoRequest(req);
-  const adult = currentPlaylist.adult || analyzeAdultContent(currentPlaylist);
-  const categoriaAdulta = adult.adultCategoryKeys.has(group) || adult.adultGroups.has(group);
-  if (categoriaAdulta && !unlocked) {
-    // Sem o PIN do controle dos pais, a categoria adulta fica trancada.
+
+  // Categorias bloqueadas pelo usuario nas Configuracoes: o cliente manda as
+  // chaves em `blocked`; abrir uma delas exige o PIN do controle dos pais.
+  const bloqueadas = new Set();
+  for (const chave of String(query.get('blocked') || '').split(',')) {
+    const categoria = chave.trim();
+    if (categoria) bloqueadas.add(categoria);
+  }
+  const categoriaBloqueada = group !== '__all__' && bloqueadas.has(group);
+  if (categoriaBloqueada && !pinDoRequest(req)) {
     return sendJson(res, 403, {
       ok: false,
       error: 'PIN necessario para acessar esta categoria.',
       requiresPin: true,
     });
   }
-  // Itens adultos ficam de fora enquanto o PIN nao foi informado.
-  const skipAdultos = !unlocked ? adult.adultIndexes : null;
 
-  // Categorias ocultas nas Configuracoes (e as trancadas pelo PIN) tambem
-  // nao aparecem na busca. O cliente manda as CHAVES das categorias; o
-  // indice do catalogo transforma cada chave nos indices dos itens dela,
-  // que entram no mesmo `skip` usado para paginar - assim o `total` e a
-  // paginacao continuam corretos (filtrar depois da pagina deixaria buracos).
+  // Conteudo de categorias bloqueadas fica oculto nos demais lugares (busca,
+  // home, favoritos, historicos). O cliente manda as CHAVES em `exclude`; o
+  // indice do catalogo transforma cada chave nos indices dos itens dela, que
+  // entram no `skip` usado para paginar - assim o `total` e a paginacao
+  // continuam corretos (filtrar depois da pagina deixaria buracos).
   const excluidos = new Set();
+  const chavesExcluidas = new Set();
   for (const chave of String(query.get('exclude') || '').split(',')) {
     const categoria = chave.trim();
     if (!categoria) continue;
+    chavesExcluidas.add(categoria);
     for (const indice of currentPlaylist.categoryIndex?.get(categoria) || []) {
       excluidos.add(indice);
     }
   }
-  const skip = excluidos.size
-    ? new Set([...(skipAdultos || []), ...excluidos])
-    : skipAdultos;
+  const skip = excluidos.size ? excluidos : null;
   // Sem esta protecao, "?offset=abc" virava NaN e o slice devolvia uma lista
   // vazia (o usuario via "nenhum canal encontrado" sem motivo).
   const offset = toInt(query.get('offset'), 0, 0, Number.MAX_SAFE_INTEGER);
@@ -1417,9 +1396,7 @@ function handleChannelsApi(req, res, query) {
   const id = query.get('id');
   if (id) {
     const found = currentPlaylist.byId.get(id);
-    // adultIds e' o conjunto por id (O(1)): procurar o indice no array de
-    // 300 mil canais seria O(n) a cada pedido.
-    const bloqueado = found && skip && adult.adultIds.has(found.id);
+    const bloqueado = Boolean(found && chavesExcluidas.has(found.categoryKey));
     return sendJson(res, 200, {
       ok: true,
       total: found && !bloqueado ? 1 : 0,
@@ -1500,31 +1477,21 @@ async function handleChannelsByIdsApi(req, res, { historyOnly = false } = {}) {
   // 316 mil entradas a cada chamada (o filtro de favoritos dispara uma por
   // pagina rolada).
   //
-  // Os dois filtros sao diferentes:
-  // - "Favoritos" e' uma lista de catalogo: depois do PIN, o conteudo adulto
-  //   pode aparecer normalmente;
-  // - "ids" alimenta os HISTORICOS: conteudo adulto nunca sai dali, mesmo
-  //   com o PIN informado. O navegador pode usar `excludedAdultIds` para
-  //   apagar da lista local uma entrada adulto que ja tenha sido gravada.
-  const unlocked = pinDoRequest(req);
-  const adult = currentPlaylist.adult || analyzeAdultContent(currentPlaylist);
-  const excluirAdultos = historyOnly || !unlocked;
-  const excludedAdultIds = excluirAdultos
-    ? ids.filter((id) => {
-      const channel = currentPlaylist.byId.get(id);
-      return channel && adult.adultIds.has(channel.id);
-    })
-    : [];
+  // Favoritos e historicos tambem escondem o conteudo das categorias
+  // bloqueadas: o cliente manda as chaves em `exclude` e o item so' sai se a
+  // categoria dele nao estiver na lista.
+  const chaves = Array.isArray(body.exclude)
+    ? body.exclude
+    : String(body.exclude || '').split(',');
+  const chavesExcluidas = new Set(chaves.map((k) => String(k).trim()).filter(Boolean));
   const items = ids
     .map((id) => currentPlaylist.byId.get(id))
-    .filter(Boolean)
-    .filter((channel) => !excluirAdultos || !adult.adultIds.has(channel.id))
+    .filter((channel) => channel && !chavesExcluidas.has(channel.categoryKey))
     .map(publicChannel);
   return sendJson(res, 200, {
     ok: true,
     total: items.length,
     items,
-    excludedAdultIds,
   });
 }
 
@@ -1786,17 +1753,6 @@ async function handleVodInfoApi(req, res, query) {
   if (!id) return sendJson(res, 400, { ok: false, error: 'Informe o id do canal.' });
   if (!currentPlaylist) return sendJson(res, 409, { ok: false, error: 'Nenhuma playlist carregada ainda.' });
   const channel = currentPlaylist.byId.get(id);  if (!channel) return sendJson(res, 404, { ok: false, error: 'Canal nao encontrado.' });
-  const adult = currentPlaylist.adult || analyzeAdultContent(currentPlaylist);
-  if (adult.adultIds.has(channel.id)) {
-    // Sem o PIN do controle dos pais, o item adulto nao abre.
-    if (!pinDoRequest(req)) {
-      return sendJson(res, 403, {
-        ok: false,
-        error: 'PIN necessario para acessar este conteudo.',
-        requiresPin: true,
-      });
-    }
-  }
   try {
     const detail = await buildVodDetail(channel);
     return sendJson(res, 200, { ok: true, detail });
@@ -1984,17 +1940,12 @@ async function handleVodCoversApi(req, res, query) {
   const raw = (query.get('ids') || '').trim();
   const ids = raw ? raw.split(',').map((id) => id.trim()).filter(Boolean).slice(0, 200) : [];
   if (!ids.length) return sendJson(res, 200, { ok: true, covers: {} });
-  // Capa de serie adulta so sai com o PIN do controle dos pais.
-  const adult = !pinDoRequest(req)
-    ? (currentPlaylist.adult || analyzeAdultContent(currentPlaylist))
-    : null;
-  const pedidos = adult ? ids.filter((id) => !adult.adultIds.has(id)) : ids;
-  const covers = await resolveSeriesCovers(pedidos);
+  const covers = await resolveSeriesCovers(ids);
   return sendJson(res, 200, { ok: true, covers });
 }
 
 /* ------------------------------------------------------------------ */
-/* controle dos pais (PIN das categorias adultas)                      */
+/* controle dos pais (PIN das categorias bloqueadas)                   */
 /* ------------------------------------------------------------------ */
 
 /**
@@ -2613,7 +2564,6 @@ async function restaurarPlaylistDoDia() {
     try {
       const parsed = await parseM3U(salvo.m3u, url, () => {});
       const data = organizeCategories(parsed, salvo.meta.categories || null);
-      data.adult = analyzeAdultContent(data);
       currentPlaylist = data;
       console.log(`  Playlist restaurada do cache de hoje: ${data.total.toLocaleString('pt-BR')} canais.`);
       return data;

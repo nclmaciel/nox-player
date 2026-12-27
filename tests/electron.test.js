@@ -15,6 +15,9 @@ const {
   criarColetorLog,
   portaLivre,
   escolherPortaLivre,
+  APP_USER_MODEL_ID,
+  caminhosAtalhosApp,
+  escolherAppUserModelId,
 } = require('../electron/helpers.cjs');
 
 function limparDir(dir) {
@@ -102,6 +105,35 @@ test('anexarLog redige e rotaciona; coletor junta linha partida entre chunks', (
   } finally {
     limparDir(dir);
   }
+});
+
+test('caminhosAtalhosApp aponta para o menu Iniciar, desktop e taskbar', () => {
+  const caminhos = caminhosAtalhosApp({
+    appData: path.join('C:', 'Users', 'teste', 'AppData', 'Roaming'),
+    userProfile: path.join('C:', 'Users', 'teste'),
+  });
+  assert.equal(path.basename(caminhos.startMenu), 'Nox Player.lnk');
+  assert.equal(path.basename(caminhos.desktop), 'Nox Player.lnk');
+  assert.equal(path.basename(caminhos.pinned), 'Nox Player.lnk');
+  assert.match(caminhos.startMenu, /Start Menu[\\/]Programs/);
+  assert.match(caminhos.pinned, /User Pinned[\\/]TaskBar/);
+  assert.equal(path.basename(path.dirname(caminhos.desktop)), 'Desktop');
+});
+
+test('escolherAppUserModelId preserva a identidade do atalho fixado', () => {
+  assert.equal(APP_USER_MODEL_ID, 'com.noxplayer.app');
+  // O atalho fixado tem prioridade sobre um atalho antigo do menu Iniciar.
+  assert.equal(
+    escolherAppUserModelId(APP_USER_MODEL_ID, [
+      { appUserModelId: 'electron.app.Nox Player' },
+      { appUserModelId: 'com.noxplayer.app' },
+    ]),
+    'electron.app.Nox Player',
+  );
+  // Detalhes sem AUMID sao ignorados; sem atalho legivel usa o appId.
+  assert.equal(escolherAppUserModelId(APP_USER_MODEL_ID, [{}, { appUserModelId: '  ' }]), APP_USER_MODEL_ID);
+  assert.equal(escolherAppUserModelId(APP_USER_MODEL_ID, []), APP_USER_MODEL_ID);
+  assert.equal(escolherAppUserModelId('', [{ appUserModelId: 'com.exemplo.app' }]), 'com.exemplo.app');
 });
 
 test('portaLivre detecta porta ocupada e escolherPortaLivre acha a proxima', async () => {

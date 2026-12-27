@@ -65,7 +65,9 @@ p { margin: 0; }
   display: flex;
   flex-direction: column;
   height: 100vh;
-  padding: 12px;
+  /* Respiro nas bordas da janela: afasta o cabecalho e as telas das extremidades.
+     O topo e a base voltaram aos 12 px de sempre; as laterais mantem os 20 px. */
+  padding: 12px 20px;
   gap: 10px;
   /* O deslizamento das telas sai um pouco da caixa: recorta so' o eixo X
      para o movimento nao criar barra de rolagem horizontal durante a troca. */
@@ -77,8 +79,14 @@ p { margin: 0; }
 /* Cada tela entra deslizando e surgindo na direcao do item da topbar: quando
    a pilula vai para a direita, a tela nova vem da direita; ao voltar, vem da
    esquerda. O JS alterna a classe conforme origem e destino. */
-.tela-entra-direita { animation: tela-deslizar-da-direita 0.3s var(--nox-ease) both; }
-.tela-entra-esquerda { animation: tela-deslizar-da-esquerda 0.3s var(--nox-ease) both; }
+/* O `backwards` (e nao `both`) e proposital: o `forwards` do `both` manterria,
+   depois do slide, o keyframe final `transform: none` aplicado como MATRIZ
+   IDENTIDADE - e qualquer transform (mesmo a identidade) cria bloco de
+   referencia para os filhos `position: fixed`. A validade da home (fixa no
+   rodape) mudava de lugar ao trocar de aba. Com `backwards`, terminado o
+   slide o transform volta ao base (`none`) e a validade fica estavel. */
+.tela-entra-direita { animation: tela-deslizar-da-direita 0.3s var(--nox-ease) backwards; }
+.tela-entra-esquerda { animation: tela-deslizar-da-esquerda 0.3s var(--nox-ease) backwards; }
 @keyframes tela-deslizar-da-direita {
   from { opacity: 0; transform: translateX(26px); }
   to   { opacity: 1; transform: none; }
@@ -338,7 +346,6 @@ body.nox-desktop .app > * {
   display: block;
   height: 26px;
   width: auto;
-  padding-left: 6px;
   user-select: none;
   -webkit-user-drag: none;
 }
@@ -707,10 +714,10 @@ a.btn {
 
 .btn-row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
 
-/* ---------------- categorias ocultas (configuracoes) ---------------- */
+/* ---------------- categorias bloqueadas (configuracoes) ---------------- */
 
 /* Cada linha abre o dialogo com as categorias da aba (Canais, Filmes,
-   Series): o resumo a direita diz quantas estao ocultas. */
+   Series): o resumo a direita diz quantas estao bloqueadas. */
 .cat-hide-list {
   display: flex;
   flex-direction: column;
@@ -740,7 +747,7 @@ a.btn {
 .cat-hide-name { font-size: 13px; font-weight: 600; }
 .cat-hide-row .muted { font-size: 12px; }
 
-/* Dialogo "Ocultar categorias": lista rolavel, uma caixa por categoria. */
+/* Dialogo "Gerenciar categorias": lista rolavel, uma caixa por categoria. */
 .modal-card.cats-card { width: min(460px, 100%); }
 .cats-list {
   display: flex;
@@ -841,6 +848,17 @@ a.btn {
 }
 .modal-card input:focus { border-color: var(--accent-line); }
 .modal-card input:not([type="checkbox"]):focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 1px; }
+/* Nos campos de PIN (todos do formulario parental + o do dialogo) o foco so
+   muda a cor da borda: sem o halo de 3 px em volta (igual aos campos de
+   playlist) e sem o contorno extra do `:focus-visible` (o anel de 2 px que
+   aparecia por fora da borda - o "contorno em volta do contorno"). */
+#parental-form input:focus,
+#parental-form input:focus-visible,
+#pin-input:focus,
+#pin-input:focus-visible {
+  box-shadow: none;
+  outline: none;
+}
 .pin-error {
   margin: -4px 0 0;
   font-size: 12.5px;
@@ -1004,24 +1022,28 @@ a.btn {
 }
 .ico-btn:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
 
-/* Acoes de icone da linha (recarregar / editar / remover): a mesma linguagem
- * dos botoes redondos do app, em tamanho compacto para caber ao lado do
- * "Usar" (que saiu). */
+/* Acoes de icone da linha (recarregar / remover): a mesma linguagem dos
+ * botoes redondos do app, no tamanho padrao de 32 px (o "Usar" que motivava o
+ * tamanho compacto saiu). */
 .pl-actions .ico-btn {
-  width: 28px;
-  height: 28px;
+  width: 32px;
+  height: 32px;
   color: var(--nox-muted);
 }
 .pl-actions .ico-btn svg { width: 16px; height: 16px; }
 /* A lixeira e um pouco maior: o desenho dela tem detalhes finos e fica
    apagado no tamanho dos outros icones. */
 .pl-actions .ico-btn[data-action="remove"] svg { width: 20px; height: 20px; }
+/* Hover e foco em CINZA neutro (--nox-neutral-soft), como nos controles do
+   player e nos favoritos: o vidro violeta (--nox-glass-2) deixava o botao
+   roxo ao passar o cursor. */
 .pl-actions .ico-btn:hover {
   color: var(--nox-text);
-  background: var(--nox-glass-2);
+  background: var(--nox-neutral-soft);
   transform: none;
 }
 .pl-actions .ico-btn:focus-visible {
+  background: var(--nox-neutral-soft);
   outline: 2px solid var(--focus-ring);
   outline-offset: 2px;
 }
@@ -1315,8 +1337,8 @@ video {
   align-items: center;
   justify-content: center;
   flex: none;
-  width: 32px;
-  height: 32px;
+  width: 42px;
+  height: 42px;
   padding: 0;
   border: 0;
   border-radius: 50%;
@@ -1326,7 +1348,7 @@ video {
 }
 .ctl-btn:hover { background: var(--nox-neutral-soft); }
 .ctl-btn:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
-.ctl-btn svg { width: 20px; height: 20px; display: block; }
+.ctl-btn svg { width: 26px; height: 26px; display: block; }
 #ctl-mute .icone-mudo { display: none; }
 #ctl-mute.mudo .icone-som { display: none; }
 #ctl-mute.mudo .icone-mudo { display: block; }
@@ -1339,14 +1361,14 @@ video {
 .ctl-tempo {
   flex: none;
   color: var(--nox-text);
-  font-size: 12px;
+  font-size: 13.5px;
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
 .ctl-seek {
   flex: 1 1 auto;
   min-width: 80px;
-  height: 20px;
+  height: 26px;
   margin: 0;
   cursor: pointer;
 }
@@ -1362,7 +1384,7 @@ video {
 .ctl-volume {
   flex: none;
   width: 0;
-  height: 20px;
+  height: 26px;
   margin: 0;
   margin-left: 0;
   opacity: 0;
@@ -1373,7 +1395,7 @@ video {
 }
 .ctl-volume-grupo:hover .ctl-volume,
 .ctl-volume-grupo:has(:focus-visible) .ctl-volume {
-  width: 84px;
+  width: 100px;
   margin-left: 8px;
   opacity: 1;
   pointer-events: auto;
@@ -1422,9 +1444,9 @@ video {
 .ctl-seek::-webkit-slider-thumb,
 .ctl-volume::-webkit-slider-thumb {
   -webkit-appearance: none;
-  width: 12px;
-  height: 12px;
-  margin-top: -4px;
+  width: 16px;
+  height: 16px;
+  margin-top: -6px;
   border: 0;
   border-radius: 50%;
   background: #fff;
@@ -1450,8 +1472,8 @@ video {
 }
 .ctl-seek::-moz-range-thumb,
 .ctl-volume::-moz-range-thumb {
-  width: 12px;
-  height: 12px;
+  width: 16px;
+  height: 16px;
   border: 0;
   border-radius: 50%;
   background: #fff;
@@ -1605,15 +1627,6 @@ video {
 }
 .groups .count { color: var(--muted); font-size: 11.5px; font-variant-numeric: tabular-nums; flex: none; }
 
-/* Aviso no painel quando todas as categorias da aba estao ocultas nas
-   Configuracoes (sem isso o painel pareceria vazio por erro). */
-.groups-nota {
-  padding: 8px 10px;
-  color: var(--muted);
-  font-size: 12px;
-  line-height: 1.4;
-}
-
 .groups .label {
   overflow: hidden;
   text-overflow: ellipsis;
@@ -1753,14 +1766,14 @@ video {
   top: 6px;
   right: 8px;
   z-index: 2;
-  width: 28px;
-  height: 28px;
+  width: 32px;
+  height: 32px;
   display: grid;
   place-items: center;
   border: 0;
   border-radius: 50%;
   color: var(--nox-text);
-  font-size: 16px;
+  font-size: 18px;
   line-height: 1;
   cursor: pointer;
   opacity: 0;
@@ -1970,18 +1983,18 @@ section.vod-detail[hidden] { display: none !important; }
    idade ("L", "10", "12+"...). O retangulo acompanha a altura do texto e nao
    quebra o gap da linha. */
 .vd-kicker .vd-kicker-classificacao {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
+  display: inline-grid;
+  place-items: center;
   /* Quadro quadrado: pode ficar mais alto que a linha do kicker (o pedido foi
-     esse), entao o tamanho e fixo e o texto entra centralizado. */
+     esse), entao o tamanho e fixo e o numero fica centralizado no meio do
+     quadro (place-items + line-height = altura do quadro). */
   width: 24px;
   height: 24px;
   padding: 0;
   border-radius: 5px;
   font-size: 11px;
   font-weight: 800;
-  line-height: 1;
+  line-height: 24px;
   letter-spacing: 0;
   flex: 0 0 auto;
   background: #52525b;
@@ -2168,6 +2181,12 @@ section.vod-detail.sem-episodios .vd-hero {
 /* "Continue Assistindo": o episodio com progresso guardado fica marcado
    apenas pelo contorno mais claro. */
 .vd-ep-row.continuar { border-color: var(--nox-line-3); }
+
+/* Hover dos cards de episodio comuns: o contorno fica um cinza mais sutil
+   (mais visivel que o repouso, mas discreto — sem matiz violeta) pra dar pra
+   ver a borda do card. O card "Continue Assistindo" ja tem contorno mais
+   forte (line-3) e mantem ele, sem mudar no hover. */
+.vd-ep-row:not(.continuar):hover { border-color: var(--nox-line-2); }
 
 .vd-ep-btn {
   display: grid;
@@ -2363,9 +2382,6 @@ section.vod-detail [hidden] { display: none !important; }
   box-shadow: none;
   overflow-x: hidden;
   overflow-y: auto;
-  /* O respiro vertical e' curto de proposito: sobra altura para os cartoes
-     ficarem maiores. */
-  padding: 16px 6px;
 }
 
 /* A coluna: larga, mas com limite. Ela ocupa a altura toda da tela: as
@@ -2497,10 +2513,9 @@ section.vod-detail [hidden] { display: none !important; }
 
 /* Cartao destaque (o primeiro da faixa): horizontal, com a capa horizontal
    (backdrop) que a API fornece. A altura e' a MESMA dos cartoes 2:3
-   (`--home-destaque-altura`), entao destaque e vizinhos ficam alinhados; a
-   largura (`--home-destaque-largura`) e' ajustada pelo JS para preencher a
-   faixa sem sobrar vazio a direita. O seletor repete `.vod-card` para vencer a
-   largura/proporcao fixas acima. */
+   (`--home-destaque-altura`) e a largura padrao e' o 16:9 na altura deles
+   (`--home-destaque-largura`) - sem esticar para preencher a sobra. O seletor
+   repete `.vod-card` para vencer a largura/proporcao fixas acima. */
 .home-faixa-trilho.vod-grid .vod-card.vod-card--destaque {
   flex: 0 0 var(--home-destaque-largura, calc(var(--home-cartao, 150px) * 8 / 3));
   height: var(--home-destaque-altura, calc(var(--home-cartao, 150px) * 3 / 2));
@@ -2520,6 +2535,22 @@ section.vod-detail [hidden] { display: none !important; }
   text-overflow: clip;
   line-height: 1.2;
   padding: 8px 10px 8px;
+}
+
+/* Na home so' o destaque mostra o nome: os cartoes normais 2:3 ficam com a
+   capa limpa (sem titulo). O nome continua acessivel no `title` do cartao
+   (tooltip do navegador). */
+.home-faixa-trilho.vod-grid .vod-card:not(.vod-card--destaque) .vod-title {
+  display: none;
+}
+
+/* O primeiro cartao (destaque horizontal) e' quem carrega o nome: titulo bem
+   maior e mais pesado, como um destaque de verdade. */
+.home-faixa-trilho.vod-grid .vod-card.vod-card--destaque .vod-title {
+  font-size: clamp(22px, 2.4vw, 32px);
+  line-height: 1.15;
+  padding: 14px 16px 14px;
+  font-weight: 700;
 }
 
 /* Validade da playlist: uma linha discreta no rodape, na MESMA linha e com
@@ -2563,6 +2594,14 @@ section.vod-detail [hidden] { display: none !important; }
 }
 .home-versao[hidden] { display: none; }
 
+/* validade/versao agora moram FORA de #home (filhas diretas de .app), para nao
+   herdar o transform da animacao de entrada (que reparentava o position:fixed
+   e fazia a validade pular de lugar). Fora de #home elas precisam da propria
+   visibilidade: aparecem so' quando a tela inicial esta em cena. Com #home
+   oculto (outra tela), as duas somem. */
+body:has(#home[hidden]) .home-conta,
+body:has(#home[hidden]) .home-versao { display: none; }
+
 /* Os avisos de tela vazia (sem playlist / carregando): ocupam o meio da
    coluna, entre a marca e a validade. */
 .home-secoes {
@@ -2599,8 +2638,8 @@ section.vod-detail [hidden] { display: none !important; }
 
 .fav {
   flex: none;
-  width: 26px;
-  height: 26px;
+  width: 30px;
+  height: 30px;
   /* Botao redondo: so o glifo da estrela, sem caixa em volta. */
   border-radius: 50%;
   border: 1px solid transparent;
@@ -2608,7 +2647,7 @@ section.vod-detail [hidden] { display: none !important; }
   color: var(--nox-faint);
   cursor: pointer;
   padding: 0;
-  font-size: 16px;
+  font-size: 18px;
   line-height: 1;
   display: grid;
   place-items: center;
@@ -2872,12 +2911,16 @@ section.vod-detail [hidden] { display: none !important; }
 }
 
 .vod-grid .vod-card {
-  /* Mesmo tamanho da previa (campo vazio): 10 cartoes dividem a largura da
-     faixa. Com termo, o restante dos resultados fica no scroll horizontal. */
-  flex: 0 0 calc((100% - (10 - 1) * 14px) / 10);
+  /* A largura vem do JS (`--busca-cartao`), no mesmo criterio das faixas da
+     home: quantidade e tamanho se ajustam para preencher a linha. */
+  flex: 0 0 var(--busca-cartao, calc((100% - (10 - 1) * 14px) / 10));
   min-width: 56px;
   scroll-snap-align: start;
 }
+
+/* Na previa (campo vazio) os cartoes que nao cabem na linha ficam escondidos,
+   como os extras das faixas da home. */
+.search-page .vod-grid.previa > [hidden] { display: none; }
 
 .vod-card {
   /* O cartao e a propria capa: o poster ocupa o cartao inteiro e o nome
@@ -2942,6 +2985,14 @@ section.vod-detail [hidden] { display: none !important; }
     transparent 0%,
     rgba(var(--nox-bg-rgb), 0.45) 55%,
     rgba(var(--nox-bg-rgb), 0.85) 100%);
+}
+
+/* Na home os cartoes NORMAIS ficaram sem titulo: o degrade que ancora o
+   titulo nao cumpre mais papel nenhum e so escurece a capa a toa. Some ele
+   neles (a capa fica limpa). O destaque continua com o titulo e mantem o
+   degrade; no catalogo/busca o degrade tambem fica (la os cartoes tem titulo). */
+.home-faixa-trilho .vod-card:not(.vod-card--destaque) .vod-poster::after {
+  display: none;
 }
 
 .vod-poster img {
@@ -3298,7 +3349,7 @@ body::after {
   border-radius: var(--nox-radius-md);
 }
 .vod-grid .skeleton-card {
-  flex: 0 0 calc((100% - (10 - 1) * 14px) / 10);
+  flex: 0 0 var(--busca-cartao, calc((100% - (10 - 1) * 14px) / 10));
   min-width: 56px;
   aspect-ratio: 2 / 3;
   border-radius: var(--nox-radius-md);

@@ -240,6 +240,9 @@ export function organizeCategories(playlist, apiCategories = null) {
     const map = groupToKey[channel.type];
     const key = map ? map.get(channel.group) : null;
     if (!key) continue;
+    // Guarda a categoria dona do item: filtrar por categoria bloqueada nas
+    // rotas de favoritos/historicos fica O(1) por item.
+    channel.categoryKey = key;
     let bucket = categoryIndex.get(key);
     if (!bucket) {
       bucket = [];

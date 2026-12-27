@@ -10,9 +10,10 @@
 /**
  * PIN do controle dos pais (em memoria).
  *
- * Vive so nesta aba: recarregar a pagina tranca as categorias adultas de
- * novo. Quando ha PIN, ele viaja no header `X-Parental-Pin` de toda chamada
- * (fora da URL, para nao sobrar no historico).
+ * Vive so nesta aba: recarregar a pagina tranca as categorias bloqueadas de
+ * novo. Quando ha PIN (so enquanto uma categoria bloqueada esta aberta), ele
+ * viaja no header `X-Parental-Pin` de toda chamada (fora da URL, para nao
+ * sobrar no historico).
  */
 let parentalPin = '';
 
@@ -61,19 +62,23 @@ const serverApi = {
     get(`/api/playlist?url=${encodeURIComponent(url)}${refresh ? '&refresh=1' : ''}`),
   status: (url, tipo = '') => get(`/api/status?url=${encodeURIComponent(url)}${tipo ? `&tipo=${tipo}` : ''}`),
   health: () => get('/api/health'),
-  channels: ({ group = '__all__', type = '', q = '', offset = 0, limit = 200, id = '', exclude = '', signal } = {}) => {
+  channels: ({
+    group = '__all__', type = '', q = '', offset = 0, limit = 200, id = '',
+    exclude = '', blocked = '', signal,
+  } = {}) => {
     const params = new URLSearchParams({ group, type, q, offset: String(offset), limit: String(limit) });
     if (id) params.set('id', id);
-    // Categorias ocultas nas Configuracoes (e as trancadas pelo PIN) nao
-    // podem aparecer na busca: o servidor remove os itens antes de paginar.
+    // Categorias bloqueadas nas Configuracoes ficam ocultas em busca/home etc.:
+    // o servidor remove os itens ANTES de paginar (`exclude` sai do resultado).
     if (exclude) params.set('exclude', exclude);
+    // Chaves bloqueadas: abrir uma delas exige o PIN no header.
+    if (blocked) params.set('blocked', blocked);
     return get(`/api/channels?${params.toString()}`, signal ? { signal } : undefined);
   },
-  favorites: (ids) => post('/api/channels/favorites', { ids }),
+  favorites: (ids, exclude = []) => post('/api/channels/favorites', { ids, exclude }),
   // Canais por id para os HISTORICOS ("Visto Recentemente" e "Continue
-  // Assistindo"). Esta rota nunca devolve conteudo adulto, mesmo depois que
-  // o PIN do controle dos pais foi informado.
-  channelsByIds: (ids) => post('/api/channels/ids', { ids }),
+  // Assistindo"); o conteudo de categorias bloqueadas fica de fora.
+  channelsByIds: (ids, exclude = []) => post('/api/channels/ids', { ids, exclude }),
   // Os detalhes de um titulo sao cancelaveis: o usuario que abre um filme e
   // sai nao deve deixar a consulta (que passa pelo portao do provedor)
   // ocupando conexao ate' o servidor responder.
@@ -90,7 +95,7 @@ const serverApi = {
   // Apaga o cache (memoria + disco) de uma playlist que o usuario excluiu.
   clearCache: ({ url, epgUrl = '' }) => post('/api/cache/clear', { url, epgUrl }),
 
-  // --- controle dos pais (PIN das categorias adultas) ---
+  // --- controle dos pais (PIN das categorias bloqueadas) ---
   /** Guarda o PIN na sessao (vazio = trancado). */
   setParentalPin: (pin) => { parentalPin = String(pin || '').trim(); },
   /** Estado do controle dos pais (sem expor o PIN). */
