@@ -8,7 +8,7 @@ servidor nosso.
 ```
 npm install          # uma vez
 npm run desktop      # abre o app
-npm test             # 173 testes (node:test, sem framework)
+npm test             # 174 testes (node:test, sem framework)
 npm run desktop:dist # gera o instalador em dist-electron/
 ```
 
@@ -172,7 +172,7 @@ provedor.
 1. Olhe `%APPDATA%\nox-player\server.log` — se o servidor não subiu, o motivo
    está ali (as mensagens mascaram credenciais de URL). A porta padrão é a
    primeira livre entre `4300` e `4309`; `PORT=4301` força uma específica.
-2. `npm test` precisa estar verde: são 173 testes do servidor, do parser, do
+2. `npm test` precisa estar verde: são 174 testes do servidor, do parser, do
    player e dos utilitários do Electron.
 3. Provedor fora do ar: o carregamento falha com o motivo do erro e o app
    continua utilizável. A playlist e o EPG baixados ficam em cache no disco

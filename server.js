@@ -134,6 +134,24 @@ function pinConfereHash(pin, hash) {
   }
 }
 
+/** Versao assincrona de `pinConfereHash`: nao trava o event loop do servidor. */
+function pinConfereHashAsync(pin, hash) {
+  return new Promise((resolve) => {
+    const m = PIN_HASH_RE.exec(String(hash || ''));
+    if (!m) return resolve(false);
+    const informado = String(pin || '').trim();
+    if (!/^\d{4}$/.test(informado)) return resolve(false);
+    const salt = Buffer.from(m[1], 'hex');
+    const esperado = Buffer.from(m[2], 'hex');
+    crypto.scrypt(informado, salt, PIN_SCRYPT.keylen, {
+      N: PIN_SCRYPT.N, r: PIN_SCRYPT.r, p: PIN_SCRYPT.p,
+    }, (err, obtido) => {
+      if (err || !obtido || obtido.length !== esperado.length) return resolve(false);
+      resolve(crypto.timingSafeEqual(obtido, esperado));
+    });
+  });
+}
+
 /**
  * Le e valida um arquivo de config.
  *
@@ -348,36 +366,6 @@ const API_TOKEN = (() => {
 })();
 
 /**
- * O PIN informado bate com o configurado?
- *
- * O hash fica em memoria (nunca o PIN em texto claro no arquivo). Para nao
- * rodar um scrypt (~40 ms) em cada request que traz o header X-Parental-Pin,
- * o ultimo PIN validado fica num cache curto, invalidado quando o PIN muda.
- *
- * @param {string} pin
- * @returns {boolean}
- */
-const PIN_CACHE_MS = 5 * 60 * 1000;
-let pinCache = { hash: '', pin: '', ate: 0 };
-
-function limparCachePin() {
-  pinCache = { hash: '', pin: '', ate: 0 };
-}
-
-function pinValido(pin) {
-  if (configBloqueado) return false;
-  const informado = String(pin || '').trim();
-  if (!/^\d{4}$/.test(informado)) return false;
-  const agora = Date.now();
-  if (pinCache.hash === parentalPinHash && agora < pinCache.ate && tokenIgual(informado, pinCache.pin)) {
-    return true;
-  }
-  if (!pinConfereHash(informado, parentalPinHash)) return false;
-  pinCache = { hash: parentalPinHash, pin: informado, ate: agora + PIN_CACHE_MS };
-  return true;
-}
-
-/**
  * Freio de forca bruta no PIN: 5 erros por minuto de tranca. O PIN tem 4
  * digitos; sem limite, um site qualquer (ou um script local) testaria as
  * 10 mil combinacoes em segundos.
@@ -404,17 +392,45 @@ function limparFalhasPin() {
 }
 
 /**
+ * O PIN informado bate com o configurado?
+ *
+ * O hash fica no config (nunca o PIN em texto claro). A verificacao usa
+ * scrypt assincrono para nao travar o event loop (que tambem repassa o
+ * stream do player). Todo erro conta para o freio de forca bruta, inclusive
+ * as tentativas que chegam pelo header X-Parental-Pin.
+ *
+ * @param {string} pin
+ * @returns {Promise<boolean>}
+ */
+async function pinValido(pin) {
+  if (configBloqueado || pinBloqueado()) return false;
+  const informado = String(pin || '').trim();
+  if (!/^\d{4}$/.test(informado)) {
+    registrarFalhaPin();
+    return false;
+  }
+  if (!(await pinConfereHashAsync(informado, parentalPinHash))) {
+    registrarFalhaPin();
+    return false;
+  }
+  limparFalhasPin();
+  return true;
+}
+
+/**
  * O pedido traz o PIN correto (header X-Parental-Pin)?
  *
  * O PIN viaja no header (e nao na URL) para nao sobrar no historico do
- * navegador nem no log do servidor.
+ * navegador nem no log do servidor. Header ausente nao conta como tentativa.
  *
  * @param {import('node:http').IncomingMessage} req
- * @returns {boolean}
+ * @returns {Promise<boolean>}
  */
-function pinDoRequest(req) {
+async function pinDoRequest(req) {
   const header = req && req.headers ? req.headers['x-parental-pin'] : '';
-  return pinValido(Array.isArray(header) ? header[0] : header);
+  const pin = Array.isArray(header) ? header[0] : header;
+  if (pin === undefined || pin === null || String(pin).trim() === '') return false;
+  return pinValido(pin);
 }
 
 const MIME = {
@@ -459,7 +475,11 @@ function cookieValue(req, nome) {
   for (const trecho of String(raw).split(';')) {
     const i = trecho.indexOf('=');
     if (i > 0 && trecho.slice(0, i).trim() === nome) {
-      return decodeURIComponent(trecho.slice(i + 1).trim());
+      try {
+        return decodeURIComponent(trecho.slice(i + 1).trim());
+      } catch {
+        return '';
+      }
     }
   }
   return '';
@@ -541,6 +561,17 @@ function isAbortError(err) {
   return Boolean(err) && (err.name === 'AbortError' || /cancelado/i.test(err.message || ''));
 }
 let currentPlaylist = null; // indice em memoria da playlist carregada
+// Geracao da playlist: a restauracao do cache do boot guarda a versao inicial
+// e desiste se o usuario tiver carregado/limpado outra playlist nesse meio-tempo.
+let playlistVersao = 0;
+
+/** Troca a playlist atual e avanca a geracao. */
+function aplicarPlaylist(data) {
+  playlistVersao += 1;
+  currentPlaylist = data;
+  return data;
+}
+
 let currentEpg = null;
 let currentEpgUrl = ''; // chave (URL normalizada) do EPG em currentEpg
 // Cache do epgIdFor por objeto de EPG (WeakMap: some junto com o EPG): sem
@@ -557,7 +588,7 @@ const VOD_INFO_MAX = 400; // detalhes montados + episodio -> series_id (leve)
 // passar de dezenas de MB; 8 MB e' sobra para o uso normal e protege o PC.
 const VOD_INFO_MAX_BYTES = 8 * 1024 * 1024;
 const VOD_LIST_MAX = 16; // categorias + listas de series (~0,5 MB por lista)
-const vodInfoCache = new Map(); // "movie:<id>" / "serie:<id>" -> { data, at }
+const vodInfoCache = new Map(); // "escopo:movie:<id>" / "escopo:serie:<id>" / "escopo:capa:<id>" -> { data, at }
 const vodListCache = new Map(); // base|user(:categoria) -> { data, at }
 const pendingVod = new Map(); // chave -> Promise (mesmo detalhe pedido 2x)
 // Dados da conta (validade da playlist): uma entrada por provedor.
@@ -891,8 +922,10 @@ async function loadPlaylist(rawUrl, refresh = false) {
       // As categorias oficiais do provedor foram gravadas junto: sem elas a
       // lista de categorias voltaria a ser a dos grupos da M3U.
       const data = organizeCategories(parsed, salvo.meta.categories || null);
-      currentPlaylist = data;
-      rememberUrl(key).catch(() => { /* lista de URLs e' um extra */ });
+      aplicarPlaylist(data);
+      try {
+        await rememberUrl(key);
+      } catch { /* lista de URLs e' um extra */ }
       touchLoading(key, {
         state: 'ready',
         bytes: salvo.meta.bytes || data.bytes,
@@ -980,18 +1013,23 @@ async function loadPlaylist(rawUrl, refresh = false) {
       };
       // Guarda em disco o que acabou de baixar: e' o que poupa o download de 90 MB
       // nas proximas entradas do app HOJE. Falha ao gravar nao impede o uso —
-      // so' faz a proxima entrada baixar de novo.
-      savePlaylistCache(key, {
-        m3u: text,
-        categories: apiCategories || null,
-        stats,
-      }).catch((err) => {
+      // so' faz a proxima entrada baixar de novo. Aguardado para o cache estar
+      // em disco antes de anunciar "Pronto".
+      try {
+        await savePlaylistCache(key, {
+          m3u: text,
+          categories: apiCategories || null,
+          stats,
+        });
+      } catch (err) {
         console.warn('[playlist] nao foi possivel gravar o cache do dia:', describeError(err));
-      });
+      }
       // A playlist tambem fica em memoria para as consultas seguintes.
-      currentPlaylist = data;
+      aplicarPlaylist(data);
       // A URL fica na lista de "ja usadas" (so o endereco, nunca a M3U).
-      rememberUrl(key).catch(() => { /* lista de URLs e' um extra: nao e' critico */ });
+      try {
+        await rememberUrl(key);
+      } catch { /* lista de URLs e' um extra: nao e' critico */ }
       touchLoading(key, { state: 'ready', bytes: data.bytes, total: data.bytes, message: 'Pronto.' });
       return { data, stats };
     } catch (err) {
@@ -1216,9 +1254,11 @@ async function loadEpg(rawUrl, refresh = false) {
         throw err;
       }
       // Grava o XMLTV de hoje: nas proximas entradas o EPG volta sem baixar.
-      saveEpgCache(key, text).catch((err) => {
+      try {
+        await saveEpgCache(key, text);
+      } catch (err) {
         console.warn('[epg] nao foi possivel gravar o cache do dia:', describeError(err));
-      });
+      }
       currentEpg = data;
       currentEpgUrl = key;
       touchLoading(`epg:${key}`, { state: 'ready', bytes: data.bytes, total: data.bytes, message: 'Pronto.' });
@@ -1333,8 +1373,8 @@ async function handlePlaylistApi(req, res, query) {
   if (!url) return sendJson(res, 400, { ok: false, error: 'Informe ?url=<playlist>.' });
   try {
     const { data, stats } = await loadPlaylist(url, query.get('refresh') === '1');
-    currentPlaylist = data;
-    return sendJson(res, 200, playlistSummary(data, stats, pinDoRequest(req)));
+    const unlocked = await pinDoRequest(req);
+    return sendJson(res, 200, playlistSummary(data, stats, unlocked));
   } catch (err) {
     return sendJson(res, 502, { ok: false, error: describeError(err) });
   }
@@ -1347,7 +1387,7 @@ function seriesCard(channel) {
   return item;
 }
 
-function handleChannelsApi(req, res, query) {
+async function handleChannelsApi(req, res, query) {
   if (!currentPlaylist) return sendJson(res, 409, { ok: false, error: 'Nenhuma playlist carregada ainda.' });
   const group = query.get('group') || '__all__';
   const search = (query.get('q') || '').trim();
@@ -1363,12 +1403,18 @@ function handleChannelsApi(req, res, query) {
     if (categoria) bloqueadas.add(categoria);
   }
   const categoriaBloqueada = group !== '__all__' && bloqueadas.has(group);
-  if (categoriaBloqueada && !pinDoRequest(req)) {
-    return sendJson(res, 403, {
-      ok: false,
-      error: 'PIN necessario para acessar esta categoria.',
-      requiresPin: true,
-    });
+  if (categoriaBloqueada) {
+    if (pinBloqueado()) {
+      res.setHeader('Retry-After', '60');
+      return sendJson(res, 429, { ok: false, error: 'Muitas tentativas. Tente de novo em 1 minuto.' });
+    }
+    if (!(await pinDoRequest(req))) {
+      return sendJson(res, 403, {
+        ok: false,
+        error: 'PIN necessario para acessar esta categoria.',
+        requiresPin: true,
+      });
+    }
   }
 
   // Conteudo de categorias bloqueadas fica oculto nos demais lugares (busca,
@@ -1466,7 +1512,7 @@ function handleChannelsApi(req, res, query) {
   });
 }
 
-async function handleChannelsByIdsApi(req, res, { historyOnly = false } = {}) {
+async function handleChannelsByIdsApi(req, res) {
   if (!currentPlaylist) return sendJson(res, 409, { ok: false, error: 'Nenhuma playlist carregada ainda.' });
   // Mesmo teto de corpo JSON das outras rotas POST (64 KB): sem isso um
   // cliente local conseguia empilhar chunks sem limite na memoria.
@@ -1690,12 +1736,16 @@ async function seriesOfCategory(creds, categoryId) {
 async function buildVodDetail(channel) {
   const creds = providerFor(channel);
   if (!creds) throw new Error('Nao foi possivel deduzir as credenciais de acesso do provedor.');
+  // O id do provedor nao e' unico entre provedores: as chaves de cache
+  // carregam o escopo (base|user) para uma playlist nao servir detalhes de outra.
+  const escopo = `${creds.base}|${creds.user}`;
 
   if (/\/movies?\//i.test(String(channel.url))) {
     const vodId = vodIdFromUrl(channel.url);
     if (!vodId) throw new Error('Nao foi possivel reconhecer o id deste filme na URL.');
-    return withPendingVod(`movie:${vodId}`, async () => {
-      const cached = vodCacheGet(vodInfoCache, `movie:${vodId}`);
+    const chave = `${escopo}:movie:${vodId}`;
+    return withPendingVod(chave, async () => {
+      const cached = vodCacheGet(vodInfoCache, chave);
       if (cached) return cached;
       // O provedor as vezes responde vazio/HTML em vez de JSON; a resposta
       // agora e' marcada como transiente e repetida.
@@ -1709,21 +1759,21 @@ async function buildVodDetail(channel) {
       // cobrem o soluço passageiro (1,5 s no total) e falham rapido.
       const raw = await comTentativa(() => playerApi(creds, 'get_vod_info', `&vod_id=${vodId}`), 3);
       const detail = normalizeMovie(channel, raw.info || {}, raw.movie_data || {});
-      vodCachePut(vodInfoCache, `movie:${vodId}`, detail, VOD_INFO_MAX, VOD_INFO_MAX_BYTES);
+      vodCachePut(vodInfoCache, chave, detail, VOD_INFO_MAX, VOD_INFO_MAX_BYTES);
       return detail;
     });
   }
 
   const epId = vodIdFromUrl(channel.url);
   if (!epId) throw new Error('Nao foi possivel reconhecer o id deste episodio na URL.');
-  return withPendingVod(`serie:ep:${epId}`, async () => {
+  return withPendingVod(`${escopo}:serie:ep:${epId}`, async () => {
     // Episodio -> series_id vem do cache quando este episodio ja abriu antes;
     // sem ele, resolve pela categoria + nome (e lembra o resultado aqui).
-    const epKey = `${creds.base}|${creds.user}:ep:${epId}`;
+    const epKey = `${escopo}:ep:${epId}`;
     let sid = vodCacheGet(vodInfoCache, epKey);
     let entry = null;
     if (sid) {
-      const cachedDetail = vodCacheGet(vodInfoCache, `serie:${sid}`);
+      const cachedDetail = vodCacheGet(vodInfoCache, `${escopo}:serie:${sid}`);
       if (cachedDetail) return cachedDetail;
     } else {
       const cats = await comTentativa(() => seriesCategories(creds));
@@ -1735,13 +1785,14 @@ async function buildVodDetail(channel) {
       sid = String(entry.series_id);
       vodCachePut(vodInfoCache, epKey, sid, VOD_INFO_MAX, VOD_INFO_MAX_BYTES);
     }
-    const detail = await withPendingVod(`serie:${sid}`, async () => {
-      const cached = vodCacheGet(vodInfoCache, `serie:${sid}`);
+    const serieKey = `${escopo}:serie:${sid}`;
+    const detail = await withPendingVod(serieKey, async () => {
+      const cached = vodCacheGet(vodInfoCache, serieKey);
       if (cached) return cached;
       const raw = await comTentativa(() => playerApi(creds, 'get_series_info', `&series_id=${encodeURIComponent(sid)}`));
       const data = normalizeSeries(channel, entry || {}, raw.info || {}, raw.episodes || {}, creds, raw.seasons || []);
       if (!data.temporadas.length) throw new Error('O provedor nao retornou episodios para esta serie.');
-      vodCachePut(vodInfoCache, `serie:${sid}`, data, VOD_INFO_MAX, VOD_INFO_MAX_BYTES);
+      vodCachePut(vodInfoCache, serieKey, data, VOD_INFO_MAX, VOD_INFO_MAX_BYTES);
       return data;
     });
     return detail;
@@ -1752,7 +1803,8 @@ async function handleVodInfoApi(req, res, query) {
   const id = (query.get('id') || '').trim();
   if (!id) return sendJson(res, 400, { ok: false, error: 'Informe o id do canal.' });
   if (!currentPlaylist) return sendJson(res, 409, { ok: false, error: 'Nenhuma playlist carregada ainda.' });
-  const channel = currentPlaylist.byId.get(id);  if (!channel) return sendJson(res, 404, { ok: false, error: 'Canal nao encontrado.' });
+  const channel = currentPlaylist.byId.get(id);
+  if (!channel) return sendJson(res, 404, { ok: false, error: 'Canal nao encontrado.' });
   try {
     const detail = await buildVodDetail(channel);
     return sendJson(res, 200, { ok: true, detail });
@@ -1764,6 +1816,15 @@ async function handleVodInfoApi(req, res, query) {
 // Cache em disco das capas resolvidas: sobrevive ao restart do servidor. Uma
 // entrada por playlist (chaveada pela URL), com TTL proprio (ver diskcache.js).
 const capasDisco = new Map(); // sourceUrl -> { id: url }
+
+/** Chave do cache em memoria de uma capa, com escopo do provedor. */
+function capaCacheKey(channel, id) {
+  const creds = channel ? providerFor(channel) : null;
+  const escopo = creds
+    ? `${creds.base}|${creds.user}`
+    : ((currentPlaylist && currentPlaylist.sourceUrl) || '');
+  return `${escopo}:capa:${id}`;
+}
 
 async function capasDoDisco(fonte) {
   if (!fonte) return {};
@@ -1807,7 +1868,8 @@ async function resolveSeriesCovers(ids) {
   const covers = {};
   const pendentes = [];
   for (const id of ids) {
-    const cached = vodCacheGet(vodInfoCache, `capa:${id}`);
+    const channel = currentPlaylist.byId.get(id);
+    const cached = vodCacheGet(vodInfoCache, capaCacheKey(channel, id));
     if (cached) covers[id] = cached;
     else pendentes.push(id);
   }
@@ -1820,7 +1882,8 @@ async function resolveSeriesCovers(ids) {
       const capa = disco[chave];
       if (capa) {
         covers[chave] = capa;
-        vodCachePut(vodInfoCache, `capa:${chave}`, capa, VOD_INFO_MAX, VOD_INFO_MAX_BYTES);
+        const channel = currentPlaylist.byId.get(chave);
+        vodCachePut(vodInfoCache, capaCacheKey(channel, chave), capa, VOD_INFO_MAX, VOD_INFO_MAX_BYTES);
         pendentes.splice(i, 1);
       }
     }
@@ -1868,7 +1931,7 @@ async function resolveSeriesCovers(ids) {
       if (capa) {
         covers[id] = capa;
         descobertas[id] = capa;
-        vodCachePut(vodInfoCache, `capa:${id}`, capa, VOD_INFO_MAX, VOD_INFO_MAX_BYTES);
+        vodCachePut(vodInfoCache, capaCacheKey(channel, id), capa, VOD_INFO_MAX, VOD_INFO_MAX_BYTES);
       } else {
         usarCapaDaPlaylist(id);
       }
@@ -1918,7 +1981,7 @@ async function resolveSeriesCovers(ids) {
         if (!escolha.fromProvider || !escolha.url) continue;
         covers[id] = escolha.url;
         descobertas[id] = escolha.url;
-        vodCachePut(vodInfoCache, `capa:${id}`, escolha.url, VOD_INFO_MAX, VOD_INFO_MAX_BYTES);
+        vodCachePut(vodInfoCache, capaCacheKey(channel, id), escolha.url, VOD_INFO_MAX, VOD_INFO_MAX_BYTES);
       }
     } catch (err) {
       // Categoria fora do ar/timeout: log + reserva pelo logo da playlist,
@@ -1987,11 +2050,9 @@ async function handleParentalCheckApi(req, res) {
   }
   const body = await readJsonBody(req);
   if (!body) return sendJson(res, 400, { ok: false, error: 'Corpo JSON invalido.' });
-  if (!pinValido(body.pin)) {
-    registrarFalhaPin();
+  if (!(await pinValido(body.pin))) {
     return sendJson(res, 403, { ok: false, error: 'PIN incorreto.' });
   }
-  limparFalhasPin();
   return sendJson(res, 200, { ok: true });
 }
 
@@ -2009,8 +2070,7 @@ async function handleParentalPinApi(req, res) {
   }
   const body = await readJsonBody(req);
   if (!body) return sendJson(res, 400, { ok: false, error: 'Corpo JSON invalido.' });
-  if (!pinValido(body.atual)) {
-    registrarFalhaPin();
+  if (!(await pinValido(body.atual))) {
     return sendJson(res, 403, { ok: false, error: 'PIN atual incorreto.' });
   }
   const novo = String(body.novo || '').trim();
@@ -2022,14 +2082,12 @@ async function handleParentalPinApi(req, res) {
   const novoHash = hashPin(novo);
   parentalPinHash = novoHash;
   pinPadrao = novo === '0000';
-  limparCachePin();
   limparFalhasPin();
   try {
     saveLocalConfig({ parentalPinHash: novoHash });
   } catch (err) {
     parentalPinHash = anteriorHash;
     pinPadrao = anteriorPadrao;
-    limparCachePin();
     return sendJson(res, 500, { ok: false, error: `Nao foi possivel gravar o config.json: ${describeError(err)}` });
   }
   return sendJson(res, 200, { ok: true, padrao: pinPadrao, bloqueado: false });
@@ -2163,22 +2221,24 @@ async function handleClearCacheApi(req, res) {
   // Memoria: o indice da playlist, o progresso e a programacao.
   loadingState.delete(key);
   pendingPlaylist.delete(key);
-  if (currentPlaylist && currentPlaylist.sourceUrl === key) currentPlaylist = null;
+  if (currentPlaylist && currentPlaylist.sourceUrl === key) {
+    currentPlaylist = null;
+    playlistVersao += 1;
+  }
 
+  // Caches de VOD/capas sao escopados por provedor (base|user) e, sem
+  // credenciais Xtream, pela URL da playlist.
+  const escopos = [key];
   const creds = playlistCreds(key);
-  if (creds) {
-    const prefixo = `${creds.base}|${creds.user}`;
-    for (const cache of [vodListCache, accountCache]) {
-      for (const chave of cache.keys()) {
-        if (chave === prefixo || chave.startsWith(`${prefixo}:`)) cache.delete(chave);
+  if (creds) escopos.push(`${creds.base}|${creds.user}`);
+  for (const cache of [vodListCache, accountCache, vodInfoCache, pendingVod]) {
+    for (const chave of cache.keys()) {
+      if (escopos.some((escopo) => chave === escopo || chave.startsWith(`${escopo}:`))) {
+        cache.delete(chave);
       }
     }
   }
-  // Os detalhes de VOD sao indexados so pelo id do provedor (sem escopo):
-  // nao da' para separar por playlist. O cache e' pequeno e efemero, entao
-  // ele inteiro cai junto.
-  vodInfoCache.clear();
-  pendingVod.clear();
+  capasDisco.delete(key);
 
   if (epgKey) {
     pendingEpg.delete(epgKey);
@@ -2409,7 +2469,13 @@ const API_METHODS = new Map([
 ]);
 
 const server = http.createServer(async (req, res) => {
-  const url = new URL(req.url, `http://${req.headers.host || 'localhost'}`);
+  let url;
+  try {
+    url = new URL(req.url, `http://${req.headers.host || 'localhost'}`);
+  } catch {
+    res.writeHead(400, { 'Content-Type': 'text/plain; charset=utf-8' });
+    return res.end('Requisicao invalida.');
+  }
   const { pathname, searchParams } = url;
 
   if (req.method === 'OPTIONS') {
@@ -2476,9 +2542,9 @@ const server = http.createServer(async (req, res) => {
 
     if (pathname === '/api/playlist') return await handlePlaylistApi(req, res, searchParams);
     if (pathname === '/api/probe') return await handleProbeApi(req, res, searchParams);
-    if (pathname === '/api/channels') return handleChannelsApi(req, res, searchParams);
+    if (pathname === '/api/channels') return await handleChannelsApi(req, res, searchParams);
     if (pathname === '/api/channels/favorites' || pathname === '/api/channels/ids') {
-      return await handleChannelsByIdsApi(req, res, { historyOnly: pathname === '/api/channels/ids' });
+      return await handleChannelsByIdsApi(req, res);
     }
     if (pathname === '/api/vod/info') return await handleVodInfoApi(req, res, searchParams);
     if (pathname === '/api/vod/covers') return await handleVodCoversApi(req, res, searchParams);
@@ -2557,14 +2623,17 @@ server.listen(PORT, HOST, () => {
  * conexao com o provedor.
  */
 async function restaurarPlaylistDoDia() {
+  const versaoInicial = playlistVersao;
   const urls = await knownUrls();
   for (const url of urls) {
     const salvo = await readPlaylistCache(url).catch(() => null);
     if (!salvo || !guardadoHoje(salvo.meta && salvo.meta.savedAt)) continue;
     try {
       const parsed = await parseM3U(salvo.m3u, url, () => {});
+      // O usuario pode ter carregado/limpado outra playlist durante o parse.
+      if (playlistVersao !== versaoInicial) return null;
       const data = organizeCategories(parsed, salvo.meta.categories || null);
-      currentPlaylist = data;
+      aplicarPlaylist(data);
       console.log(`  Playlist restaurada do cache de hoje: ${data.total.toLocaleString('pt-BR')} canais.`);
       return data;
     } catch (err) {

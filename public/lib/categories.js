@@ -148,16 +148,19 @@ function sortCategories(list) {
   }
 
   const ordered = [];
+  const visitados = new Set();
   const visit = (cat, depth) => {
+    // Marca antes de descer: categoria em ciclo (pai apontando para si)
+    // nao pode entrar de novo nem estourar a pilha.
+    if (visitados.has(cat)) return;
+    visitados.add(cat);
     cat.depth = depth;
     ordered.push(cat);
     for (const child of children.get(cat.id) || []) visit(child, depth + 1);
   };
   for (const root of roots) visit(root, 0);
   // Categoria em ciclo (pai apontando para si) nao pode sumir da lista.
-  for (const cat of daApi) {
-    if (!ordered.includes(cat)) visit(cat, 0);
-  }
+  for (const cat of daApi) visit(cat, 0);
   return ordered.concat(daPlaylist);
 }
 

@@ -12,6 +12,7 @@ import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import http from 'node:http';
+import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -171,6 +172,49 @@ test('refresh=1 com o provedor falhando cai no cache do dia e marca stale (playl
   } finally {
     await parar(srv?.child);
     provider.close();
+    limparDir(dir);
+  }
+});
+
+test('headers malformados nao derrubam o servidor', async () => {
+  const dir = tempDir();
+  let srv = null;
+  try {
+    srv = await subirServidor(path.join(dir, 'config.json'), path.join(dir, 'cache'));
+    const port = Number(new URL(srv.base).port);
+
+    // Envia bytes crus: o fetch recusaria montar estes headers invalidos.
+    const raw = (payload) => new Promise((resolve) => {
+      const socket = net.connect(port, '127.0.0.1', () => socket.write(payload));
+      let data = '';
+      socket.on('data', (chunk) => { data += chunk; });
+      socket.on('error', () => resolve(data));
+      socket.on('close', () => resolve(data));
+      setTimeout(() => { socket.destroy(); resolve(data); }, 3000);
+    });
+
+    const cookieTorto = await raw(
+      'GET /api/health HTTP/1.1\r\n'
+      + 'Host: 127.0.0.1\r\n'
+      + 'Cookie: nox_session=%E0%A4%A\r\n'
+      + `X-Nox-Token: ${NOX_TEST_TOKEN}\r\n`
+      + 'Connection: close\r\n\r\n',
+    );
+    assert.match(cookieTorto, /^HTTP\/1\.1 200/);
+
+    const hostTorto = await raw(
+      'GET /api/health HTTP/1.1\r\n'
+      + 'Host: [\r\n'
+      + `X-Nox-Token: ${NOX_TEST_TOKEN}\r\n`
+      + 'Connection: close\r\n\r\n',
+    );
+    assert.match(hostTorto, /^HTTP\/1\.1 400/);
+
+    assert.equal(srv.child.exitCode, null, 'o servidor nao pode ter encerrado');
+    const health = await fetch(`${srv.base}/api/health`);
+    assert.equal(health.status, 200);
+  } finally {
+    await parar(srv?.child);
     limparDir(dir);
   }
 });

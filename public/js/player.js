@@ -342,7 +342,8 @@ export class StreamPlayer {
   }
 
   /** MPEG-TS ao vivo via mpegts.js. */
-  loadMpegts(src, tentativa = 0) {    const mpegts = window.mpegts;
+  loadMpegts(src, tentativa = 0) {
+    const mpegts = window.mpegts;
     if (!mpegts || typeof mpegts.createPlayer !== 'function') {
       console.warn('[player] mpegts.js indisponivel neste navegador.');
       this.hooks.onError?.(ERRO_CANAL);

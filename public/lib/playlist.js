@@ -61,7 +61,7 @@ export function contentType(url, name = '', kind = mediaKind(url)) {
 /** Resolve URL relativa contra a URL da playlist. */
 function resolveUrl(raw, base) {
   if (/^[a-z][a-z0-9+.-]*:\/\//i.test(raw)) return raw;
-  if (/^(data|rtsp|rtmp|rtsp|udp|rtp):/i.test(raw)) return raw;
+  if (/^(data|rtsp|rtmp|udp|rtp):/i.test(raw)) return raw;
   if (!base) return raw;
   try {
     return new URL(raw, base).toString();

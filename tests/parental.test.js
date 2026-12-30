@@ -359,3 +359,25 @@ test('sem "limit" o servidor usa a janela padrao (nao devolve 1 item)', async ()
   assert.equal(semLimitData.items.length, 2);
   assert.equal(semLimitData.total, 2);
 });
+
+test('PIN errado pelo header X-Parental-Pin conta para o freio de forca bruta', async () => {
+  const key = await chaveDaCategoria('Adultos');
+  const query = `group=${encodeURIComponent(key)}&type=live&blocked=${encodeURIComponent(key)}`;
+
+  for (let i = 0; i < 5; i += 1) {
+    const res = await fetch(`${BASE}/api/channels?${query}`, {
+      headers: { 'X-Parental-Pin': String(1000 + i) },
+    });
+    assert.equal(res.status, 403, `tentativa ${i + 1} deveria ser 403`);
+  }
+
+  // Depois de 5 erros o caminho do header tambem fica trancado (nao adianta
+  // testar mais PINs por /api/channels enquanto durar o bloqueio).
+  const bloqueado = await fetch(`${BASE}/api/channels?${query}`, {
+    headers: { 'X-Parental-Pin': '0000' },
+  });
+  const data = await bloqueado.json();
+  assert.equal(bloqueado.status, 429);
+  assert.equal(bloqueado.headers.get('retry-after'), '60');
+  assert.equal(data.ok, false);
+});

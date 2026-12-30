@@ -32,6 +32,8 @@ const {
   knownUrls,
   rememberUrl,
   removeCache,
+  readCoversCache,
+  saveCoversCache,
 } = await import('../lib/diskcache.js');
 
 const URL_PL = 'http://provedor.example.com/get.php?username=joao&password=segredo';
@@ -262,4 +264,32 @@ test('m3uFromChannels reconstrói uma M3U que o parser entende de novo', async (
   assert.equal(indice.channels[1].name, 'Filme, com virgula no nome');
   assert.equal(indice.channels[1].group, 'Filmes | acao');
   assert.equal(indice.channels[1].type, 'movie');
+});
+
+test('gravacoes simultaneas de capas e de URLs nao perdem atualizacoes', async () => {
+  const coversUrl = 'http://capas.example.com/get.php?u=10';
+  await saveCoversCache(coversUrl, { a: 'https://img.example.com/a.jpg' });
+  await Promise.all([
+    saveCoversCache(coversUrl, { b: 'https://img.example.com/b.jpg' }),
+    saveCoversCache(coversUrl, { c: 'https://img.example.com/c.jpg' }),
+  ]);
+  const covers = await readCoversCache(coversUrl);
+  assert.equal(covers.a, 'https://img.example.com/a.jpg');
+  assert.equal(covers.b, 'https://img.example.com/b.jpg');
+  assert.equal(covers.c, 'https://img.example.com/c.jpg');
+
+  const u1 = 'http://concorrente1.example.com/get.php?u=11';
+  const u2 = 'http://concorrente2.example.com/get.php?u=12';
+  await Promise.all([rememberUrl(u1), rememberUrl(u2)]);
+  const urls = await knownUrls();
+  assert.ok(urls.includes(u1));
+  assert.ok(urls.includes(u2));
+});
+
+test('remover a playlist apaga tambem o cache de capas dela', async () => {
+  const url = 'http://capas-remover.example.com/get.php?u=13';
+  await saveCoversCache(url, { 1: 'https://img.example.com/1.jpg' });
+  assert.equal((await readCoversCache(url))['1'], 'https://img.example.com/1.jpg');
+  await removeCache('playlist', url);
+  assert.deepEqual(await readCoversCache(url), {});
 });

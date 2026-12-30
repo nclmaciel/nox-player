@@ -58,14 +58,24 @@ async function forEachBlockAsync(text, tag, callback) {
   }
 }
 
+const attrRes = new Map();
 function attr(attrs, name) {
-  const re = new RegExp(`${name}\\s*=\\s*"([^"]*)"`, 'i');
+  let re = attrRes.get(name);
+  if (!re) {
+    re = new RegExp(`${name}\\s*=\\s*"([^"]*)"`, 'i');
+    attrRes.set(name, re);
+  }
   const match = re.exec(attrs);
   return match ? match[1] : '';
 }
 
+const tagTextRes = new Map();
 function tagText(body, tag) {
-  const re = new RegExp(`<${tag}[^>]*>([\\s\\S]*?)</${tag}>`, 'i');
+  let re = tagTextRes.get(tag);
+  if (!re) {
+    re = new RegExp(`<${tag}[^>]*>([\\s\\S]*?)</${tag}>`, 'i');
+    tagTextRes.set(tag, re);
+  }
   const match = re.exec(body);
   if (!match) return '';
   return decodeXmlEntities(match[1].replace(/<[^>]+>/g, '').trim());
